@@ -20,6 +20,7 @@
     appendRow: function (fila) { var v = this._v(); v.length = this.getLastRow(); v.push(fila.map(function (x) { return x == null ? '' : x; })); guardar(); return this; },
     deleteRow: function (n) { this._v().splice(n - 1, 1); guardar(); return this; },
     getMaxRows: function () { return Math.max(1000, this._v().length); },
+    deleteRows: function (n, cuantos) { this._v().splice(n - 1, cuantos || 1); guardar(); return this; },
     setFrozenRows: function () { return this; }
   };
   function Rango(h, r, c, nr, nc) { this.h = h; this.r = r; this.c = c; this.nr = nr; this.nc = nc; }
@@ -48,7 +49,10 @@
     deleteSheet: function (h) { delete datos[h.nombre]; guardar(); }
   };
   function dos(n) { return (n < 10 ? '0' : '') + n; }
-  g.SpreadsheetApp = { getActiveSpreadsheet: function () { return libro; } };
+  g.SpreadsheetApp = {
+    getActiveSpreadsheet: function () { return libro; },
+    openById: function (id) { if (!id) throw new Error('ID de hoja vacío'); return libro; }
+  };
   g.LockService = { getScriptLock: function () { return { tryLock: function () { return true; }, releaseLock: function () {} }; } };
   g.Logger = { log: function () {} };
   g.Utilities = {
@@ -96,6 +100,25 @@
   g.Utilities.base64Decode = function (t) { return t; };
   g.Utilities.base64Encode = function (b) { return b; };
   g.Utilities.newBlob = function (bytes, type, name) { return { bytes: bytes, type: type, name: name }; };
+  var cacheMem = {}, relojOffset = 0;
+  function ahoraMs() { return Date.now() + relojOffset; }
+  g.CacheService = {
+    getScriptCache: function () {
+      return {
+        get: function (k) {
+          var e = cacheMem[k];
+          if (!e) return null;
+          if (e.exp && ahoraMs() > e.exp) { delete cacheMem[k]; return null; }
+          return e.val;
+        },
+        put: function (k, v, seg) {
+          cacheMem[k] = { val: String(v), exp: ahoraMs() + ((Number(seg) || 600) * 1000) };
+        },
+        remove: function (k) { delete cacheMem[k]; }
+      };
+    }
+  };
+  g.__AVANZAR_RELOJ_SEG__ = function (seg) { relojOffset += (Number(seg) || 0) * 1000; };
   g.ContentService = { MimeType: { JSON: 'json' }, createTextOutput: function (t) { return { t: t, setMimeType: function () { return this; } }; } };
-  g.__GAS_RESET__ = function () { datos = {}; orden = []; guardar(); drive = { c: {}, a: {}, p: {}, n: 0 }; guardarD(); };
+  g.__GAS_RESET__ = function () { datos = {}; orden = []; guardar(); drive = { c: {}, a: {}, p: {}, n: 0 }; guardarD(); cacheMem = {}; relojOffset = 0; };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1,12 +1,12 @@
-/* Tareas y mantenimiento – tareas de la casa, fotos, seguimiento y agenda de proveedores (v1.4.4) */
+/* Tareas y mantenimiento – tareas de la casa, fotos, seguimiento y agenda de proveedores (v1.5.0) */
 (function () {
   'use strict';
   var C = window.CONFIG || {};
   var DEMO = !C.API_URL;
-  var VERSION = '1.4.4';
+  var VERSION = '1.5.0';
   var S = { pin: null, quien: null, datos: null, sinConexion: false,
             f: { estado: 'abiertas', cat: '', esp: '', resp: '', agrupar: 'importancia', texto: '', soloUrg: false },
-            gruposLista: {}, detEdit: null, textoHechas: '',
+            gruposLista: {}, detEdit: null, textoHechas: '', hechasAntiguas: null,
             prov: { texto: '', inactivos: false, abiertos: {} },
             fotosF: 'sin', seg: {}, borrador: {}, nuevasFotos: [], driveNoVa: false };
   var $ = function (s, el) { return (el || document).querySelector(s); };
@@ -121,7 +121,14 @@
     });
   }
 
-  function fijarDatos(d) { S.datos = d; S.sinConexion = false; lsSet('cache', { datos: d, cuando: Date.now() }); avisoConexion(); }
+  function fijarDatos(d) {
+    if (d && Array.isArray(d.tareas) && Array.isArray(S.hechasAntiguas)) {
+      var presentes = {};
+      d.tareas.forEach(function (t) { presentes[t.id] = true; });
+      S.hechasAntiguas.forEach(function (t) { if (!presentes[t.id]) d.tareas.push(t); });
+    }
+    S.datos = d; S.sinConexion = false; lsSet('cache', { datos: d, cuando: Date.now() }); avisoConexion();
+  }
 
   function avisoConexion() {
     var a = $('#aviso');
@@ -146,7 +153,7 @@
     return api('inicial').then(function () { if (!abrirTareaPendiente() && !editando() && $('#modal').hidden) pintar(); })
       .catch(function (e) {
         if (e.codigo === 'CLAVE') return salir('El PIN ha cambiado. Vuelve a entrar.');
-        if (e.codigo === 'PERSONA' || e.codigo === 'SIN_PIN') return salir(e.message);
+        if (e.codigo === 'PERSONA' || e.codigo === 'SIN_PIN' || e.codigo === 'BLOQUEO') return salir(e.message);
         var c = lsGet('cache');
         if (e.red && c) { S.datos = c.datos; S.sinConexion = true; avisoConexion(); if (!abrirTareaPendiente() && !editando()) pintar(); }
         else if (!silencioso) toast(e.message, true);
@@ -158,8 +165,13 @@
     cargando(true);
     return api(accion, datos).then(function (d) { if (msg) toast(msg); return d; })
       .catch(function (e) {
-        if (e.codigo === 'CLAVE' || e.codigo === 'PERSONA') { cerrarModal(); salir(e.codigo === 'CLAVE' ? 'El PIN ha cambiado. Vuelve a entrar.' : e.message); throw e; }
-        if (e.codigo !== 'EN_USO') toast(e.message, true); throw e;
+        if (e.codigo === 'CLAVE' || e.codigo === 'PERSONA' || e.codigo === 'BLOQUEO') {
+          cerrarModal();
+          salir(e.codigo === 'CLAVE' ? 'El PIN ha cambiado. Vuelve a entrar.' : e.message);
+          throw e;
+        }
+        if (e.codigo !== 'EN_USO' && e.codigo !== 'TAREAS_ABIERTAS') toast(e.message, true);
+        throw e;
       })
       .then(function (d) { cargando(false); return d; }, function (e) { cargando(false); throw e; });
   }
@@ -418,7 +430,7 @@
     $('#lEntrar').onclick = entrar;
     $('#lPin').onkeydown = function (e) { if (e.key === 'Enter') entrar(); };
   }
-  function salir(msg) { lsDel('pin'); lsDel('cache'); S.pin = null; S.quien = null; S.datos = null; location.hash = ''; pintarLogin(msg); }
+  function salir(msg) { lsDel('pin'); lsDel('cache'); S.pin = null; S.quien = null; S.datos = null; S.hechasAntiguas = null; S.detEdit = null; location.hash = ''; pintarLogin(msg); }
 
   // ---------------- Tarjeta de tarea ----------------
   function etiquetas(t, conCat) {
@@ -565,23 +577,59 @@
   function pintarHechas() {
     var lista_ = tareas().filter(function (t) { return t.estado === 'Hecha' && coincide(t, S.textoHechas); })
       .sort(function (a, b) { return String(b.hechaEl).localeCompare(String(a.hechaEl)); });
+    var todasCargadas = Array.isArray(S.hechasAntiguas);
+    var nAnt = (S.datos && S.datos.ajustes && S.datos.ajustes.hechasAntiguas) || 0;
     vista.innerHTML =
       '<div class="buscador">' + ICO.buscar + '<input class="entrada" id="hTexto" type="search" placeholder="Buscar en hechas…" value="' + esc(S.textoHechas) + '"></div>' +
-      '<p class="sub" style="margin:0 0 8px">' + lista_.length + ' tarea' + (lista_.length === 1 ? '' : 's') + ' resuelta' + (lista_.length === 1 ? '' : 's') + ', de la más reciente a la más antigua.</p>' +
-      (lista_.length ? lista_.map(tarjeta).join('') : '<div class="vacio">Aún no hay nada marcado como hecho.</div>');
+      '<p class="sub" style="margin:0 0 8px">' + (todasCargadas ? '' : 'Últimos 6 meses · ') + lista_.length + ' tarea' + (lista_.length === 1 ? '' : 's') + ' resuelta' + (lista_.length === 1 ? '' : 's') + ', de la más reciente a la más antigua.</p>' +
+      (lista_.length ? lista_.map(tarjeta).join('') : '<div class="vacio">' + (todasCargadas ? 'Aún no hay nada marcado como hecho.' : 'No hay tareas hechas en los últimos 6 meses.') + '</div>') +
+      (!todasCargadas ? '<button class="btn sec ancho" id="hAntiguas" style="margin:6px 0 14px">Ver más antiguas' + (nAnt ? ' (' + nAnt + ')' : '') + '</button>' : '');
     var tTexto;
     $('#hTexto').oninput = function () {
       var v = this.value; clearTimeout(tTexto);
       tTexto = setTimeout(function () { S.textoHechas = v; pintarHechas(); var i = $('#hTexto'); i.focus(); i.setSelectionRange(v.length, v.length); }, 250);
     };
+    if ($('#hAntiguas')) $('#hAntiguas').onclick = function () {
+      if (S.sinConexion) { toast('Sin conexión: no se pueden cargar las tareas antiguas ahora.', true); return; }
+      cargando(true);
+      api('hechasAntiguas').then(function (d) {
+        S.hechasAntiguas = (d && d.tareas) || [];
+        fijarDatos(S.datos);
+        pintarHechas();
+        if (!S.hechasAntiguas.length) toast('No hay tareas hechas más antiguas.');
+      }).catch(function (e) {
+        if (e.codigo === 'CLAVE' || e.codigo === 'PERSONA' || e.codigo === 'BLOQUEO') {
+          salir(e.codigo === 'CLAVE' ? 'El PIN ha cambiado. Vuelve a entrar.' : e.message);
+          return;
+        }
+        toast(e.message, true);
+      }).then(function () { cargando(false); });
+    };
     enlazarTarjetas();
   }
 
-  // ---------------- Detalle (vista única editable, D25) ----------------
+  // ---------------- Detalle (vista única editable, D25 + control de versión v1.5.0) ----------------
+  function cambiosDeEdicion(orig, bor) {
+    var c = {};
+    ['titulo', 'espacioId', 'lugar', 'categoriaId', 'prioridad', 'estado', 'responsable', 'limite', 'descripcion', 'notas'].forEach(function (k) {
+      if (bor[k] !== undefined && String(orig[k] || '').trim() !== String(bor[k] || '').trim()) c[k] = bor[k];
+    });
+    if (bor.urgente !== undefined && !!orig.urgente !== !!bor.urgente) c.urgente = !!bor.urgente;
+    return c;
+  }
   function diferenciasTarea(orig, bor) {
-    var campos = ['titulo', 'espacioId', 'lugar', 'categoriaId', 'prioridad', 'responsable', 'limite', 'descripcion', 'notas'];
-    if (!!orig.urgente !== !!bor.urgente) return true;
-    return campos.some(function (k) { return String(orig[k] || '').trim() !== String(bor[k] || '').trim(); });
+    return Object.keys(cambiosDeEdicion(orig, bor)).length > 0;
+  }
+  function modalConflicto(avisoTexto, alCerrar) {
+    if (!avisoTexto) { if (alCerrar) alCerrar(); return; }
+    modal('<p style="line-height:1.5;margin:0 0 16px">' + esc(avisoTexto) + '</p>' +
+      '<div class="fila-btns"><button class="btn ancho" data-r="1">Entendido</button></div>',
+      function (ev, cerrar) {
+        if (ev.target.closest('[data-r]')) { cerrar(); if (alCerrar) alCerrar(); }
+      });
+    $('#modal').addEventListener('click', function f(e) {
+      if (e.target === this) { this.removeEventListener('click', f); if (alCerrar) alCerrar(); }
+    });
   }
   function pintarDetalle(id) {
     var t = tarea(id);
@@ -591,11 +639,11 @@
       actualizarGlobo();
       api('vistoTarea', { id: t.id }).catch(function () {});
     }
-    if (!S.detEdit || S.detEdit.id !== t.id || !S.detEdit.sucio) {
-      S.detEdit = { id: t.id, v: JSON.parse(JSON.stringify(t)), campo: (S.detEdit && S.detEdit.id === t.id) ? S.detEdit.campo : null, sucio: false };
+    if (!S.detEdit || S.detEdit.id !== t.id || (!S.detEdit.sucio && !S.detEdit.campo)) {
+      S.detEdit = { id: t.id, base: JSON.parse(JSON.stringify(t)), v: JSON.parse(JSON.stringify(t)), campo: (S.detEdit && S.detEdit.id === t.id) ? S.detEdit.campo : null, sucio: false };
     }
     var ed = S.detEdit, v = ed.v, campo = ed.campo;
-    ed.sucio = diferenciasTarea(t, v);
+    ed.sucio = diferenciasTarea(ed.base, v);
     var respList = lista('responsables').filter(function (r) { return r.activo || r.nombre === v.responsable; }).map(function (r) { return r.nombre; });
     if (v.responsable && respList.indexOf(v.responsable) < 0) respList.push(v.responsable);
 
@@ -677,7 +725,7 @@
       if ($('#ed_limite')) v.limite = $('#ed_limite').value;
       if ($('#ed_descripcion')) v.descripcion = $('#ed_descripcion').value;
       if ($('#ed_notas')) v.notas = $('#ed_notas').value;
-      ed.sucio = diferenciasTarea(t, v);
+      ed.sucio = diferenciasTarea(ed.base, v);
     }
 
     // Abrir un campo al tocarlo
@@ -705,13 +753,13 @@
       sel.onchange = function () {
         v[k] = this.value;
         ed.campo = null;
-        ed.sucio = diferenciasTarea(t, v);
+        ed.sucio = diferenciasTarea(ed.base, v);
         pintarDetalle(t.id);
       };
       sel.onblur = function () {
         v[k] = this.value;
         ed.campo = null;
-        ed.sucio = diferenciasTarea(t, v);
+        ed.sucio = diferenciasTarea(ed.base, v);
         pintarDetalle(t.id);
       };
     });
@@ -721,7 +769,7 @@
       inp.oninput = function () {
         v[k] = this.value;
         var antes = ed.sucio;
-        ed.sucio = diferenciasTarea(t, v);
+        ed.sucio = diferenciasTarea(ed.base, v);
         if (antes !== ed.sucio) {
           // Mostrar u ocultar la barra de Guardar/Descartar sin perder el foco
           var pos = this.selectionStart;
@@ -739,12 +787,12 @@
     if ($('#ed_prio')) $('#ed_prio').onclick = function (ev) {
       var b = ev.target.closest('button[data-p]'); if (!b) return;
       v.prioridad = b.dataset.p;
-      ed.sucio = diferenciasTarea(t, v);
+      ed.sucio = diferenciasTarea(ed.base, v);
       pintarDetalle(t.id);
     };
     if ($('#ed_urg')) $('#ed_urg').onchange = function () {
       v.urgente = this.checked;
-      ed.sucio = diferenciasTarea(t, v);
+      ed.sucio = diferenciasTarea(ed.base, v);
       pintarDetalle(t.id);
     };
 
@@ -765,21 +813,40 @@
       v.lugar = String(v.lugar || '').trim();
       v.descripcion = String(v.descripcion || '').trim();
       v.notas = String(v.notas || '').trim();
-      var respAntes = t.responsable || '';
-      var pedirWa = !!(v.responsable && v.responsable !== S.quien && v.responsable !== respAntes);
-      guardar('guardarTarea', { tarea: v }, 'Cambios guardados').then(function () {
+      var baseEnvio = JSON.parse(JSON.stringify(ed.base));
+      var cambios = cambiosDeEdicion(baseEnvio, v);
+      var respAntes = baseEnvio.responsable || '';
+      var pedirWa = !!(cambios.responsable && v.responsable && v.responsable !== S.quien && v.responsable !== respAntes);
+      guardar('guardarTarea', { id: t.id, version: baseEnvio.version, cambios: cambios, base: baseEnvio }, null).then(function (d) {
         S.detEdit = null;
         pintarDetalle(t.id);
-        if (pedirWa) modalAvisoGuardado(t.id, function () { pintarDetalle(t.id); });
+        if (d && d.conflicto) {
+          modalConflicto(d.conflicto, function () {
+            if (pedirWa) modalAvisoGuardado(t.id, function () { pintarDetalle(t.id); });
+          });
+        } else {
+          toast('Cambios guardados');
+          if (pedirWa) modalAvisoGuardado(t.id, function () { pintarDetalle(t.id); });
+        }
       }, function (e) { if (e && e.message !== 'sin conexión' && $('#dError')) $('#dError').textContent = e.message; });
     };
 
     $('#dEstado').onclick = function (e) {
       var b = e.target.closest('button'); if (!b || b.dataset.e === t.estado) return;
       recogerCampoActivo();
-      guardar('cambiarEstado', { id: t.id, estado: b.dataset.e }, 'Estado: ' + b.dataset.e).then(function () {
-        if (S.detEdit && S.detEdit.id === t.id) S.detEdit.v.estado = b.dataset.e;
+      var nuevoEst = b.dataset.e;
+      var baseVista = (S.detEdit && S.detEdit.id === t.id && S.detEdit.base) ? JSON.parse(JSON.stringify(S.detEdit.base)) : JSON.parse(JSON.stringify(t));
+      guardar('cambiarEstado', { id: t.id, estado: nuevoEst, version: baseVista.version, base: baseVista }, null).then(function (d) {
+        if (S.detEdit && S.detEdit.id === t.id && S.detEdit.sucio) {
+          S.detEdit.v.estado = nuevoEst;
+          var tNueva = tarea(t.id);
+          if (tNueva) { S.detEdit.base.estado = nuevoEst; S.detEdit.base.version = tNueva.version; }
+        } else {
+          S.detEdit = null;
+        }
         pintar();
+        if (d && d.conflicto) modalConflicto(d.conflicto);
+        else toast('Estado: ' + nuevoEst);
       }, function () {});
     };
     enlazarSelectorFotosTarea(t);
@@ -789,6 +856,7 @@
       confirmar('¿Borrar «' + esc(t.titulo) + '»? No se puede deshacer. Si ya está resuelta, mejor márcala como <b>Hecha</b> para que quede en el historial.', 'Borrar', true).then(function (ok) {
         if (!ok) return;
         S.detEdit = null;
+        if (Array.isArray(S.hechasAntiguas)) S.hechasAntiguas = S.hechasAntiguas.filter(function (x) { return x.id !== t.id; });
         guardar('borrarTarea', { id: t.id }, 'Borrada').then(function () { ir('lista'); }, function () {});
       });
     };
@@ -1324,11 +1392,38 @@
       });
     setTimeout(function () { $('#eNombre') && $('#eNombre').focus(); }, 50);
   }
+  function modalPasarResponsable(e, numAbiertas) {
+    var activos = lista('responsables').filter(function (r) { return r.activo && r.id !== e.id && r.nombre !== e.nombre; });
+    var n = Number(numAbiertas) || 1;
+    modal('<h2>Borrar a ' + esc(e.nombre) + '</h2>' +
+      '<p>Tiene ' + n + (n === 1 ? ' tarea abierta. ¿A quién se la pasamos?' : ' tareas abiertas. ¿A quién se las pasamos?') + '</p>' +
+      '<label class="campo"><span>Pasar tareas abiertas a</span><select class="entrada" id="bPasarA">' +
+      activos.map(function (r) { return '<option value="' + esc(r.nombre) + '">' + esc(r.nombre) + '</option>'; }).join('') +
+      '<option value="">Sin asignar</option></select></label>' +
+      '<p class="error-txt" id="bPasarError"></p>' +
+      '<div class="fila-btns"><button class="btn borde" data-r="0">Cancelar</button>' +
+      '<button class="btn peligro" data-r="1">Pasar y borrar</button></div>',
+      function (ev, cerrar) {
+        var b = ev.target.closest('[data-r]'); if (!b) return;
+        if (b.dataset.r === '0') return cerrar();
+        var dest = $('#bPasarA') ? $('#bPasarA').value : '';
+        guardar('borrarElemento', { lista: 'responsables', id: e.id, pasarA: dest }, 'Responsable borrado').then(function () {
+          cerrar(); S.abierta = 'responsables'; pintarAjustes();
+        }, function (err) {
+          if ($('#bPasarError')) $('#bPasarError').textContent = err.message;
+        });
+      });
+  }
   function borrarElemento(k, id) {
     var e = elemento(k, id); if (!e) return;
+    if (k === 'responsables' && e.nombre !== S.quien) {
+      var abiertas = tareas().filter(function (t) { return t.estado !== 'Hecha' && t.responsable === e.nombre; }).length;
+      if (abiertas > 0) return modalPasarResponsable(e, abiertas);
+    }
     confirmar('¿Borrar «' + esc(e.nombre) + '» de ' + LISTAS[k].titulo.toLowerCase() + '?', 'Borrar', true).then(function (ok) {
       if (!ok) return;
       guardar('borrarElemento', { lista: k, id: id }, 'Borrado').then(function () { S.abierta = k; pintarAjustes(); }, function (err) {
+        if (err.codigo === 'TAREAS_ABIERTAS') return modalPasarResponsable(e, err.abiertas || 1);
         if (err.codigo !== 'EN_USO') return;
         confirmar(esc(err.message), 'Desactivar').then(function (ok2) {
           if (!ok2) return;

@@ -1,28 +1,30 @@
 /**
- * Tareas y mantenimiento – Puente entre la app y Google Sheets
- * ---------------------------------------------------------------
- * 1. Escribe el PIN común en PIN (obligatorio; sin él la app no deja entrar).
+ * Tareas y mantenimiento – Puente entre la app y Google Sheets (v1.5.0)
+ * -----------------------------------------------------------------------
+ * 1. En Apps Script ▸ ⚙️ Configuración del proyecto ▸ Propiedades del script, añade:
+ *      PIN     → el PIN común de la casa (obligatorio; sin él la app no deja entrar)
+ *      HOJA_ID → el ID de la hoja «Tareas – datos» (lo que va entre /d/ y /edit en su dirección)
+ *    (Si PIN o HOJA_ID tienen valor en las variables de abajo, se usan esos mientras migras.)
  * 2. Ejecuta una vez la función  configurar  (menú ▶ Ejecutar) y acepta los permisos.
- *    Crea las pestañas Tareas, Espacios, Categorías, Responsables, Proveedores, Fotos, Seguimiento y Registro,
- *    y en Google Drive la carpeta «Tareas – fotos» (con la subcarpeta «Archivo»).
- *    Si ya la habías ejecutado antes, vuelve a hacerlo: añade lo nuevo sin borrar nada.
- *    (Desde la v1.3 pide también permiso para Google Drive: acéptalo.)
- * 3. Implementar ▸ Nueva implementación ▸ Aplicación web
- *      Ejecutar como: Yo   ·   Quién tiene acceso: Cualquier usuario
- * 4. Copia la URL que termina en /exec y pégala en config.js de la app.
- *
- * Para cambiar el código más adelante: Implementar ▸ Gestionar implementaciones ▸ ✏️ ▸
- * Versión nueva. NUNCA «Nueva implementación» (cambiaría la dirección).
+ *    Crea las pestañas que falten, añade columnas nuevas al final sin borrar nada y muestra en
+ *    el registro si las propiedades PIN y HOJA_ID están puestas (sin enseñar el PIN).
+ * 3. Implementar ▸ Gestionar implementaciones ▸ ✏️ ▸ Versión nueva.
+ *    NUNCA «Nueva implementación» (cambiaría la dirección /exec de config.js).
  */
 
-// ====== AJUSTES (puedes cambiarlos) ======
-var PIN = '';              // PIN común, OBLIGATORIO. Ejemplo: '2468'. Lo escriben todas las personas al entrar.
-var HOJA_ID = '';          // Solo si el script NO se creó desde la hoja (Extensiones ▸ Apps Script): el ID de la hoja (lo que va entre /d/ y /edit en su dirección).
+// ====== AJUSTES (déjalos vacíos en el archivo; ponlos en Propiedades del script) ======
+var PIN = '';              // Dejar vacío aquí; configurar en Propiedades del script (clave PIN).
+var HOJA_ID = '';          // Dejar vacío aquí; configurar en Propiedades del script (clave HOJA_ID).
 var ZONA = 'Europe/Madrid';
-var VERSION = '1.4.1';
+var VERSION = '1.5.0';
 
 var ESTADOS = ['Pendiente', 'En curso', 'Esperando', 'Hecha'];
 var PRIORIDADES = ['Alta', 'Media', 'Baja'];
+
+// Bloqueo frente a intentos repetidos con el PIN (15 minutos = 900 s)
+var PIN_MAX_NOMBRE = 5;
+var PIN_MAX_TOTAL = 30;
+var PIN_BLOQUEO_SEG = 900;
 
 // ====== Estructura de datos ======
 // Para crecer: añade columnas AL FINAL de una hoja o pestañas nuevas. No cambies los nombres existentes.
@@ -30,14 +32,15 @@ var HOJAS = {
   'Tareas': ['ID', 'Título', 'Descripción', 'Categoría ID', 'Categoría', 'Espacio ID', 'Espacio', 'Lugar exacto',
              'Prioridad', 'Urgente', 'Estado', 'Responsable', 'Fecha límite', 'Notas',
              'Creado por', 'Creado el', 'Modificado por', 'Modificado el', 'Hecha el', 'Aviso',
-             'Aviso fecha', 'Aviso por', 'Aviso para'],
+             'Aviso fecha', 'Aviso por', 'Aviso para', 'Versión'],
   'Espacios': ['ID', 'Nombre', 'Código', 'Zona', 'Activo', 'Orden'],
   'Categorías': ['ID', 'Nombre', 'Activo', 'Orden'],
   'Responsables': ['ID', 'Nombre', 'Activo', 'Orden'],
   'Proveedores': ['ID', 'Servicio', 'Empresa', 'Contacto', 'Teléfono 1', 'Teléfono 2', 'Email', 'Dirección', 'Web', 'Notas', 'Activo', 'Orden'],
   'Fotos': ['ID', 'Fecha', 'Usuario', 'Archivo ID', 'Nota', 'Tareas', 'Archivada'],
   'Seguimiento': ['ID', 'Tarea ID', 'Fecha', 'Usuario', 'Tipo', 'Texto', 'Fotos'],
-  'Registro': ['Fecha', 'Quién', 'Acción', 'ID', 'Detalle']
+  'Registro': ['Fecha', 'Quién', 'Acción', 'ID', 'Detalle'],
+  'Registro archivo': ['Fecha', 'Quién', 'Acción', 'ID', 'Detalle']
 };
 
 // Fotos: carpeta de Google Drive (se crea sola al ejecutar configurar) y formatos admitidos.
@@ -117,31 +120,47 @@ var PROVEEDORES_INICIALES = [
 // CONFIGURACIÓN INICIAL (ejecutar una vez desde el editor; se puede repetir sin perder datos)
 // =====================================================================
 function configurar() {
+  limpiarCacheMemoria_();
+  var props = PropertiesService.getScriptProperties();
+  var tienePinProp = !!String((props && props.getProperty('PIN')) || '').trim();
+  var tieneHojaProp = !!String((props && props.getProperty('HOJA_ID')) || '').trim();
+  Logger.log('Propiedades del script → PIN: ' + (tienePinProp ? 'puesto' : 'NO puesto') +
+    ' · HOJA_ID: ' + (tieneHojaProp ? 'puesto' : 'NO puesto'));
+
   var ss = libro_();
   Object.keys(HOJAS).forEach(function (nombre) {
-    var sh = ss.getSheetByName(nombre) || ss.insertSheet(nombre);
+    var sh = ss.getSheetByName(nombre);
+    if (!sh) {
+      sh = ss.insertSheet(nombre);
+      MEM_.hojas[nombre] = sh;
+    } else {
+      MEM_.hojas[nombre] = sh;
+    }
     var cab = HOJAS[nombre];
     if (sh.getLastRow() === 0) {
       sh.getRange(1, 1, 1, cab.length).setValues([cab]).setFontWeight('bold');
       sh.setFrozenRows(1);
+      MEM_.datos[nombre] = [cab.slice()];
     } else {
       asegurarCabeceras_(nombre);
     }
     // Todo como texto (columnas completas): evita que Sheets convierta fechas o códigos.
-    sh.getRange(2, 1, sh.getMaxRows() - 1, Math.max(sh.getLastColumn(), cab.length)).setNumberFormat('@');
+    sh.getRange(2, 1, Math.max(1, sh.getMaxRows() - 1), Math.max(sh.getLastColumn(), cab.length)).setNumberFormat('@');
   });
   Object.keys(INICIALES).forEach(function (lista) {
-    var sh = ss.getSheetByName(LISTAS[lista].hoja);
+    var nombreHoja = LISTAS[lista].hoja;
+    var sh = hoja_(nombreHoja);
     if (sh.getLastRow() < 2 && INICIALES[lista].length) {
-      var cab = HOJAS[LISTAS[lista].hoja];
+      var cab = HOJAS[nombreHoja];
       var filas = INICIALES[lista].map(function (n, i) {
         var o = { 'ID': LISTAS[lista].pref + rellena_(i + 1), 'Nombre': n, 'Activo': 'Sí', 'Orden': String(i + 1) };
         return cab.map(function (c) { return o[c] == null ? '' : o[c]; });
       });
       sh.getRange(2, 1, filas.length, cab.length).setValues(filas);
+      delete MEM_.datos[nombreHoja];
     }
   });
-  var shp = ss.getSheetByName('Proveedores');
+  var shp = hoja_('Proveedores');
   if (shp.getLastRow() < 2) {
     var cabp = HOJAS['Proveedores'];
     var claves = Object.keys(PROV);
@@ -151,19 +170,65 @@ function configurar() {
       return cabp.map(function (c) { return o[c] == null ? '' : o[c]; });
     });
     shp.getRange(2, 1, filasp.length, cabp.length).setValues(filasp);
+    delete MEM_.datos['Proveedores'];
   }
   var h1 = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1');
   if (h1 && ss.getSheets().length > 1 && h1.getLastRow() === 0) ss.deleteSheet(h1);
   var c = prepararCarpetas_();
-  Logger.log('Listo: pestañas creadas. Carpeta de fotos: ' + c.raiz.getUrl() +
+  limpiarCacheMemoria_();
+  Logger.log('Listo: pestañas revisadas. Carpeta de fotos: ' + c.raiz.getUrl() +
     (c.compartida ? '' : '  ⚠️ No se pudo compartir con enlace (lo impide la organización): la app mostrará las fotos a través del script, algo más despacio.'));
   return 'ok';
 }
 
 // =====================================================================
-// ENTRADA DE LA APP
+// ENTRADA DE LA APP Y SEGURIDAD DEL PIN
 // =====================================================================
+function pinActual_() {
+  var enCodigo = String(PIN || '').trim();
+  if (enCodigo) return enCodigo;
+  var props = PropertiesService.getScriptProperties();
+  return String((props && props.getProperty('PIN')) || '').trim();
+}
+
+function hojaIdActual_() {
+  var enCodigo = String(HOJA_ID || '').trim();
+  if (enCodigo) return enCodigo;
+  var props = PropertiesService.getScriptProperties();
+  return String((props && props.getProperty('HOJA_ID')) || '').trim();
+}
+
+function comprobarPin_(pinEnviado, quienRaw) {
+  var real = pinActual_();
+  if (!real) return { ok: false, error: 'Falta poner el PIN en las Propiedades del script (o en la variable PIN).', codigo: 'SIN_PIN' };
+  var nom = texto_(quienRaw, 80).toLowerCase() || '_sin_nombre_';
+  var cache = (typeof CacheService !== 'undefined' && CacheService && CacheService.getScriptCache) ? CacheService.getScriptCache() : null;
+  var msgBloq = 'Demasiados intentos. Prueba de nuevo dentro de 15 minutos.';
+  var kU = 'pin_f_' + nom, kBloqU = 'pin_b_' + nom;
+  var kT = 'pin_f_total', kBloqT = 'pin_b_total';
+  if (cache && (cache.get(kBloqT) || cache.get(kBloqU))) {
+    return { ok: false, error: msgBloq, codigo: 'BLOQUEO' };
+  }
+  if (String(pinEnviado || '') !== real) {
+    if (cache) {
+      var nU = (Number(cache.get(kU)) || 0) + 1;
+      var nT = (Number(cache.get(kT)) || 0) + 1;
+      cache.put(kU, String(nU), PIN_BLOQUEO_SEG);
+      cache.put(kT, String(nT), PIN_BLOQUEO_SEG);
+      if (nU >= PIN_MAX_NOMBRE) cache.put(kBloqU, '1', PIN_BLOQUEO_SEG);
+      if (nT >= PIN_MAX_TOTAL) cache.put(kBloqT, '1', PIN_BLOQUEO_SEG);
+      if (nU >= PIN_MAX_NOMBRE || nT >= PIN_MAX_TOTAL) {
+        return { ok: false, error: msgBloq, codigo: 'BLOQUEO' };
+      }
+    }
+    return { ok: false, error: 'PIN incorrecto.', codigo: 'CLAVE' };
+  }
+  if (cache) cache.remove(kU);
+  return null;
+}
+
 function doGet() {
+  limpiarCacheMemoria_();
   return json_({ ok: true, datos: { app: 'Tareas', version: VERSION } });
 }
 
@@ -176,11 +241,12 @@ function doPost(e) {
 
 /** Lógica común (también la usa el modo demostración de la app). */
 function atender(pet) {
+  limpiarCacheMemoria_();
   try {
     if (!pet) return { ok: false, error: 'Petición no válida.' };
     if (pet.accion === 'ping') return { ok: true, datos: { version: VERSION, responsables: responsablesActivos_() } };
-    if (!PIN) return { ok: false, error: 'Falta poner el PIN en Code.gs (variable PIN).', codigo: 'SIN_PIN' };
-    if (String(pet.pin || '') !== PIN) return { ok: false, error: 'PIN incorrecto.', codigo: 'CLAVE' };
+    var falloPin = comprobarPin_(pet.pin, pet.quien);
+    if (falloPin) return falloPin;
     var quien = texto_(pet.quien, 80);
     if (responsablesActivos_().indexOf(quien) < 0) {
       return { ok: false, error: (quien ? '«' + quien + '» ya no está en la lista de responsables.' : 'Elige quién eres.') + ' Vuelve a entrar.', codigo: 'PERSONA' };
@@ -188,13 +254,14 @@ function atender(pet) {
     var d = pet.datos || {};
     switch (pet.accion) {
       case 'inicial': return { ok: true, datos: estado_() };
+      case 'hechasAntiguas': return { ok: true, datos: { tareas: hechasAntiguas_() } };
       case 'guardarTarea': return conBloqueo_(function () { return guardarTarea_(d, quien); });
-      case 'cambiarEstado': return conBloqueo_(function () { return cambiarEstado_(d.id, d.estado, quien); });
+      case 'cambiarEstado': return conBloqueo_(function () { return cambiarEstado_(d.id, d.estado, quien, d); });
       case 'borrarTarea': return conBloqueo_(function () { return borrarTarea_(d.id, quien); });
       case 'vistoTarea': return conBloqueo_(function () { return vistoTarea_(d.id, quien); });
       case 'registrarAviso': return conBloqueo_(function () { return registrarAviso_(d, quien); });
       case 'guardarElemento': return conBloqueo_(function () { return guardarElemento_(d.lista, d.elemento || {}, quien); });
-      case 'borrarElemento': return conBloqueo_(function () { return borrarElemento_(d.lista, d.id, quien); });
+      case 'borrarElemento': return conBloqueo_(function () { return borrarElemento_(d.lista, d.id, quien, d); });
       case 'guardarProveedor': return conBloqueo_(function () { return guardarProveedor_(d.proveedor || {}, quien); });
       case 'borrarProveedor': return conBloqueo_(function () { return borrarProveedor_(d.id, quien); });
       case 'subirFoto': return conBloqueo_(function () { return subirFoto_(d, quien); });
@@ -216,9 +283,13 @@ function conBloqueo_(fn) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return { ok: false, error: 'Otra persona está guardando. Inténtalo de nuevo.' };
   try {
+    // Limpia datos leídos antes del bloqueo manteniendo abierto el libro (una sola lectura por pestaña dentro del bloqueo).
+    MEM_.datos = {};
     var r = fn();
-    r.datos = r.datos || {};
-    r.datos.estado = estado_();
+    if (r && r.ok !== false) {
+      r.datos = r.datos || {};
+      r.datos.estado = estado_();
+    }
     return r;
   } finally {
     lock.releaseLock();
@@ -226,7 +297,7 @@ function conBloqueo_(fn) {
 }
 
 // =====================================================================
-// LECTURA
+// LECTURA (con recorte de Hechas a los últimos 6 meses)
 // =====================================================================
 function mapearTarea_(t) {
   return {
@@ -238,12 +309,42 @@ function mapearTarea_(t) {
     creadoPor: t['Creado por'], creadoEl: marca_(t['Creado el']),
     modificadoPor: t['Modificado por'], modificadoEl: marca_(t['Modificado el']), hechaEl: marca_(t['Hecha el']),
     aviso: String(t['Aviso'] || ''),
-    avisoFecha: marca_(t['Aviso fecha']), avisoPor: String(t['Aviso por'] || ''), avisoPara: String(t['Aviso para'] || '')
+    avisoFecha: marca_(t['Aviso fecha']), avisoPor: String(t['Aviso por'] || ''), avisoPara: String(t['Aviso para'] || ''),
+    version: Number(t['Versión']) || 1
   };
 }
 
+function fechaCorteHechas_() {
+  var h = new Date();
+  var d = new Date(h.getFullYear(), h.getMonth() - 6, h.getDate());
+  return Utilities.formatDate(d, ZONA, 'yyyy-MM-dd');
+}
+
+function fechaRefHecha_(t) {
+  var m = marca_(t['Hecha el']) || marca_(t['Modificado el']) || marca_(t['Creado el']);
+  return m ? m.slice(0, 10) : '';
+}
+
+function esHechaAntigua_(t, corte) {
+  if (String(t['Estado'] || 'Pendiente') !== 'Hecha') return false;
+  var ref = fechaRefHecha_(t);
+  return !!(ref && ref < corte);
+}
+
+function hechasAntiguas_() {
+  var corte = fechaCorteHechas_();
+  return filas_('Tareas').filter(function (t) { return t['ID'] && esHechaAntigua_(t, corte); }).map(mapearTarea_);
+}
+
 function estado_() {
-  var tareas = filas_('Tareas').filter(function (t) { return t['ID']; }).map(mapearTarea_);
+  var corte = fechaCorteHechas_();
+  var numAntiguas = 0;
+  var tareas = [];
+  filas_('Tareas').forEach(function (t) {
+    if (!t['ID']) return;
+    if (esHechaAntigua_(t, corte)) { numAntiguas++; return; }
+    tareas.push(mapearTarea_(t));
+  });
   var listas = {};
   Object.keys(LISTAS).forEach(function (k) {
     listas[k] = filas_(LISTAS[k].hoja).filter(function (f) { return f['ID'] && f['Nombre']; }).map(function (f) {
@@ -255,14 +356,193 @@ function estado_() {
   return {
     tareas: tareas, espacios: listas.espacios, categorias: listas.categorias, responsables: listas.responsables,
     proveedores: proveedores_(), fotos: fotos_(), seguimiento: seguimiento_(),
-    ajustes: { version: VERSION, estados: ESTADOS, prioridades: PRIORIDADES }
+    ajustes: { version: VERSION, estados: ESTADOS, prioridades: PRIORIDADES, hechasAntiguas: numAntiguas }
   };
 }
 
 // =====================================================================
-// TAREAS
+// TAREAS Y CONTROL DE EDICIÓN SIMULTÁNEA
 // =====================================================================
+var NOMBRE_CAMPO_ = {
+  titulo: 'el título', descripcion: 'la descripción', categoriaId: 'la categoría',
+  espacioId: 'el espacio', lugar: 'el lugar exacto', prioridad: 'la prioridad',
+  urgente: 'la urgencia', estado: 'el estado', responsable: 'el responsable',
+  limite: 'la fecha límite', notas: 'las notas'
+};
+
+function unirY_(arr) {
+  if (!arr || !arr.length) return '';
+  if (arr.length === 1) return arr[0];
+  return arr.slice(0, -1).join(', ') + ' y ' + arr[arr.length - 1];
+}
+
+function legibleFechaCorta_(iso) {
+  var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? (m[3] + '/' + m[2] + '/' + m[1]) : String(iso || '');
+}
+
+function frasesCambioTarea_(antes, despues, campos) {
+  var f = [];
+  (campos || []).forEach(function (k) {
+    if (k === 'urgente') f.push(despues['Urgente'] === 'Sí' ? 'la marcó como urgente' : 'le quitó la marca de urgente');
+    else if (k === 'estado') f.push('cambió el estado a ' + (despues['Estado'] || 'Pendiente'));
+    else if (k === 'prioridad') f.push('cambió la prioridad a ' + (despues['Prioridad'] || 'Media'));
+    else if (k === 'responsable') f.push(despues['Responsable'] ? 'se la asignó a ' + despues['Responsable'] : 'la dejó sin asignar');
+    else if (k === 'limite') {
+      var lim = fecha_(despues['Fecha límite']);
+      f.push(lim ? 'puso fecha límite ' + legibleFechaCorta_(lim) : 'quitó la fecha límite');
+    }
+    else if (NOMBRE_CAMPO_[k]) f.push('cambió ' + NOMBRE_CAMPO_[k]);
+  });
+  return unirY_(f) || 'hizo un cambio';
+}
+
+function guardarHistorialVersion_(id, numVer, quien, ahora, campos, frase) {
+  var cache = (typeof CacheService !== 'undefined' && CacheService && CacheService.getScriptCache) ? CacheService.getScriptCache() : null;
+  if (!cache) return;
+  try {
+    cache.put('tver_' + id + '_' + numVer, JSON.stringify({
+      quien: quien,
+      hora: String(ahora || '').slice(11, 16),
+      campos: campos || [],
+      frase: frase || 'hizo un cambio'
+    }), 21600);
+  } catch (e) {}
+}
+
+function camposDistintosBase_(base, actualMap) {
+  if (!base || typeof base !== 'object') return [];
+  var dif = [];
+  ['titulo', 'descripcion', 'categoriaId', 'espacioId', 'lugar', 'prioridad', 'estado', 'responsable', 'limite', 'notas'].forEach(function (k) {
+    if (base[k] !== undefined && String(base[k] || '').trim() !== String(actualMap[k] || '').trim()) dif.push(k);
+  });
+  if (base.urgente !== undefined && !!base.urgente !== !!actualMap.urgente) dif.push('urgente');
+  return dif;
+}
+
+function detectarConflicto_(id, verCliente, baseCliente, antesHoja, misCampos) {
+  var verEnviada = Number(verCliente) || 0;
+  var verHoja = Number(antesHoja['Versión']) || 1;
+  if (!verEnviada || verEnviada >= verHoja) return null;
+
+  var cache = (typeof CacheService !== 'undefined' && CacheService && CacheService.getScriptCache) ? CacheService.getScriptCache() : null;
+  var camposOtro = [], frases = [], otroQuien = '', otraHora = '', faltanEnCache = false;
+  for (var v = verEnviada + 1; v <= verHoja; v++) {
+    var raw = cache ? cache.get('tver_' + id + '_' + v) : null;
+    if (!raw) { faltanEnCache = true; continue; }
+    try {
+      var info = JSON.parse(raw);
+      if (info.quien) otroQuien = info.quien;
+      if (info.hora) otraHora = info.hora;
+      (info.campos || []).forEach(function (c) { if (camposOtro.indexOf(c) < 0) camposOtro.push(c); });
+      if (info.frase && frases.indexOf(info.frase) < 0) frases.push(info.frase);
+    } catch (e) { faltanEnCache = true; }
+  }
+
+  if ((faltanEnCache || !camposOtro.length) && baseCliente) {
+    var actualMap = mapearTarea_(antesHoja);
+    camposDistintosBase_(baseCliente, actualMap).forEach(function (c) {
+      if (camposOtro.indexOf(c) < 0) camposOtro.push(c);
+    });
+    if (!frases.length && camposOtro.length) {
+      frases.push(frasesCambioTarea_({}, antesHoja, camposOtro));
+    }
+  }
+
+  otroQuien = otroQuien || String(antesHoja['Modificado por'] || antesHoja['Creado por'] || 'Otra persona');
+  otraHora = otraHora || marca_(antesHoja['Modificado el']).slice(11, 16);
+  var fraseOtro = frases.length ? unirY_(frases) : 'la modificó';
+  var txtHora = otraHora ? ' a las ' + otraHora : '';
+
+  var solapados = (misCampos || []).filter(function (k) { return camposOtro.indexOf(k) >= 0; });
+  if (solapados.length) {
+    var nomSol = unirY_(solapados.map(function (k) { return NOMBRE_CAMPO_[k] || k; }));
+    var hayOtrosSuyos = camposOtro.some(function (k) { return (misCampos || []).indexOf(k) < 0; });
+    return 'Otra persona ha cambiado esta tarea — ' + otroQuien + ' ' + fraseOtro + txtHora +
+      '. Como las dos personas cambiasteis ' + nomSol + ', se queda tu último valor' +
+      (hayOtrosSuyos ? ' (el resto de sus cambios se conserva).' : '.');
+  }
+  return 'Otra persona ha cambiado esta tarea — ' + otroQuien + ' ' + fraseOtro + txtHora + '. Tu cambio se guarda sin quitar el suyo.';
+}
+
 function guardarTarea_(d, quien) {
+  var id = String((d && d.id) || (d && d.tarea && d.tarea.id) || '');
+  var ahora = ahora_();
+
+  // Edición de una tarea existente (parcial por campos cambiados + control de versión)
+  if (id) {
+    var fila = buscarFila_('Tareas', 'ID', id);
+    if (!fila) throw new Error('Esa tarea ya no existe (¿la borró otra persona?).');
+    var antes = leerFila_('Tareas', fila);
+    var c = (d.cambios && typeof d.cambios === 'object') ? d.cambios : (d.tarea || {});
+    var tiene = function (k) { return Object.prototype.hasOwnProperty.call(c, k); };
+    var o = {}, misCampos = [];
+
+    if (tiene('titulo')) {
+      var tit = texto_(c.titulo, 150);
+      if (!tit) throw new Error('Falta el título.');
+      o['Título'] = tit; misCampos.push('titulo');
+    }
+    if (tiene('descripcion')) { o['Descripción'] = texto_(c.descripcion, 2000); misCampos.push('descripcion'); }
+    if (tiene('categoriaId')) {
+      var cat = buscarElemento_('categorias', c.categoriaId);
+      o['Categoría ID'] = cat ? cat.id : ''; o['Categoría'] = cat ? cat.nombre : '';
+      misCampos.push('categoriaId');
+    }
+    if (tiene('espacioId')) {
+      var esp = buscarElemento_('espacios', c.espacioId);
+      o['Espacio ID'] = esp ? esp.id : ''; o['Espacio'] = esp ? esp.nombre : '';
+      misCampos.push('espacioId');
+    }
+    if (tiene('lugar')) { o['Lugar exacto'] = texto_(c.lugar, 120); misCampos.push('lugar'); }
+    if (tiene('prioridad')) {
+      o['Prioridad'] = PRIORIDADES.indexOf(c.prioridad) >= 0 ? c.prioridad : 'Media';
+      misCampos.push('prioridad');
+    }
+    if (tiene('urgente')) { o['Urgente'] = c.urgente ? 'Sí' : 'No'; misCampos.push('urgente'); }
+    if (tiene('estado')) {
+      o['Estado'] = ESTADOS.indexOf(c.estado) >= 0 ? c.estado : 'Pendiente';
+      misCampos.push('estado');
+    }
+    if (tiene('responsable')) { o['Responsable'] = texto_(c.responsable, 60); misCampos.push('responsable'); }
+    if (tiene('limite')) {
+      var lim = texto_(c.limite, 10);
+      if (lim && !/^\d{4}-\d{2}-\d{2}$/.test(lim)) throw new Error('Fecha límite no válida.');
+      o['Fecha límite'] = lim; misCampos.push('limite');
+    }
+    if (tiene('notas')) { o['Notas'] = texto_(c.notas, 2000); misCampos.push('notas'); }
+
+    var estadoFinal = tiene('estado') ? o['Estado'] : String(antes['Estado'] || 'Pendiente');
+    var respFinal = tiene('responsable') ? o['Responsable'] : String(antes['Responsable'] || '');
+    if (tiene('estado')) {
+      o['Hecha el'] = estadoFinal === 'Hecha' ? (antes['Hecha el'] || ahora) : '';
+      if (estadoFinal === 'Hecha') o['Aviso'] = '';
+    }
+    if (tiene('responsable')) {
+      if (String(antes['Responsable'] || '') !== respFinal) {
+        o['Aviso'] = (respFinal && respFinal !== quien && estadoFinal !== 'Hecha') ? quien : '';
+      }
+    }
+
+    var verEnviada = d.version != null ? d.version : (d.tarea && d.tarea.version != null ? d.tarea.version : 0);
+    var conflicto = detectarConflicto_(id, verEnviada, d.base || null, antes, misCampos);
+    var nuevaVer = (Number(antes['Versión']) || 1) + 1;
+    o['Modificado por'] = quien;
+    o['Modificado el'] = ahora;
+    o['Versión'] = String(nuevaVer);
+
+    escribirFila_('Tareas', fila, o);
+    var despues = leerFila_('Tareas', fila);
+    guardarHistorialVersion_(id, nuevaVer, quien, ahora, misCampos, frasesCambioTarea_(antes, despues, misCampos));
+
+    var cambios = cambiosTarea_(antes, despues);
+    if (cambios.length) anotar_(id, quien, 'cambio', cambios.join('\n'));
+    if ((String(antes['Estado']) === 'Hecha') !== (estadoFinal === 'Hecha')) recalcularArchivo_(fotosDeTarea_(id));
+    registrar_(quien, 'Modificar tarea', id, despues['Título']);
+    return { ok: true, datos: { id: id, version: nuevaVer, conflicto: conflicto || null } };
+  }
+
+  // Alta de una tarea nueva
   var t = d.tarea || {};
   var titulo = texto_(t.titulo, 150);
   if (!titulo) throw new Error('Falta el título.');
@@ -270,63 +550,51 @@ function guardarTarea_(d, quien) {
   var estado = ESTADOS.indexOf(t.estado) >= 0 ? t.estado : 'Pendiente';
   var limite = texto_(t.limite, 10);
   if (limite && !/^\d{4}-\d{2}-\d{2}$/.test(limite)) throw new Error('Fecha límite no válida.');
-  var cat = buscarElemento_('categorias', t.categoriaId);
-  var esp = buscarElemento_('espacios', t.espacioId);
-  var ahora = ahora_();
-  var o = {
-    'Título': titulo, 'Descripción': texto_(t.descripcion, 2000),
-    'Categoría ID': cat ? cat.id : '', 'Categoría': cat ? cat.nombre : '',
-    'Espacio ID': esp ? esp.id : '', 'Espacio': esp ? esp.nombre : '', 'Lugar exacto': texto_(t.lugar, 120),
+  var catN = buscarElemento_('categorias', t.categoriaId);
+  var espN = buscarElemento_('espacios', t.espacioId);
+  var nuevoId = nuevoId_();
+  var filaNueva = {
+    'ID': nuevoId, 'Título': titulo, 'Descripción': texto_(t.descripcion, 2000),
+    'Categoría ID': catN ? catN.id : '', 'Categoría': catN ? catN.nombre : '',
+    'Espacio ID': espN ? espN.id : '', 'Espacio': espN ? espN.nombre : '', 'Lugar exacto': texto_(t.lugar, 120),
     'Prioridad': prioridad, 'Urgente': t.urgente ? 'Sí' : 'No', 'Estado': estado,
     'Responsable': texto_(t.responsable, 60), 'Fecha límite': limite, 'Notas': texto_(t.notas, 2000),
-    'Modificado por': quien, 'Modificado el': ahora
+    'Creado por': quien, 'Creado el': ahora, 'Modificado por': quien, 'Modificado el': ahora,
+    'Hecha el': estado === 'Hecha' ? ahora : '',
+    'Aviso': (t.responsable && texto_(t.responsable, 60) !== quien && estado !== 'Hecha') ? quien : '',
+    'Versión': '1'
   };
-  var fila = t.id ? buscarFila_('Tareas', 'ID', t.id) : 0;
-  if (t.id && !fila) throw new Error('Esa tarea ya no existe (¿la borró otra persona?).');
-  if (fila) {
-    var antes = leerFila_('Tareas', fila);
-    o['Hecha el'] = estado === 'Hecha' ? (antes['Hecha el'] || ahora) : '';
-    if (String(antes['Responsable'] || '') !== o['Responsable']) {
-      o['Aviso'] = (o['Responsable'] && o['Responsable'] !== quien && estado !== 'Hecha') ? quien : '';
-    } else if (estado === 'Hecha') {
-      o['Aviso'] = '';
-    }
-    escribirFila_('Tareas', fila, o);
-    var cambios = cambiosTarea_(antes, o);
-    if (cambios.length) anotar_(t.id, quien, 'cambio', cambios.join('\n'));
-    if ((String(antes['Estado']) === 'Hecha') !== (estado === 'Hecha')) recalcularArchivo_(fotosDeTarea_(t.id));
-    registrar_(quien, 'Modificar tarea', t.id, titulo);
-    return { ok: true, datos: { id: t.id } };
-  }
-  var id = nuevoId_();
-  o['ID'] = id; o['Creado por'] = quien; o['Creado el'] = ahora;
-  o['Hecha el'] = estado === 'Hecha' ? ahora : '';
-  o['Aviso'] = (o['Responsable'] && o['Responsable'] !== quien && estado !== 'Hecha') ? quien : '';
-  anadirFila_('Tareas', o);
-  anotar_(id, quien, 'alta', 'Tarea apuntada' + (o['Responsable'] ? ' · Responsable: ' + o['Responsable'] : ''));
-  registrar_(quien, 'Nueva tarea', id, titulo);
-  return { ok: true, datos: { id: id } };
+  anadirFila_('Tareas', filaNueva);
+  anotar_(nuevoId, quien, 'alta', 'Tarea apuntada' + (filaNueva['Responsable'] ? ' · Responsable: ' + filaNueva['Responsable'] : ''));
+  registrar_(quien, 'Nueva tarea', nuevoId, titulo);
+  return { ok: true, datos: { id: nuevoId, version: 1 } };
 }
 
-function cambiarEstado_(id, estado, quien) {
+function cambiarEstado_(id, estado, quien, d) {
   if (ESTADOS.indexOf(estado) < 0) throw new Error('Estado no válido.');
   var fila = buscarFila_('Tareas', 'ID', id);
   if (!fila) throw new Error('Esa tarea ya no existe.');
   var antes = leerFila_('Tareas', fila);
   var ahora = ahora_();
   var previo = String(antes['Estado'] || 'Pendiente');
+  var verEnviada = (d && d.version != null) ? d.version : 0;
+  var conflicto = detectarConflicto_(id, verEnviada, (d && d.base) || null, antes, ['estado']);
+  var nuevaVer = (Number(antes['Versión']) || 1) + 1;
   var u = {
     'Estado': estado, 'Modificado por': quien, 'Modificado el': ahora,
-    'Hecha el': estado === 'Hecha' ? (antes['Hecha el'] || ahora) : ''
+    'Hecha el': estado === 'Hecha' ? (antes['Hecha el'] || ahora) : '',
+    'Versión': String(nuevaVer)
   };
   if (estado === 'Hecha') u['Aviso'] = '';
   escribirFila_('Tareas', fila, u);
+  var despues = leerFila_('Tareas', fila);
+  guardarHistorialVersion_(id, nuevaVer, quien, ahora, ['estado'], frasesCambioTarea_(antes, despues, ['estado']));
   if (previo !== estado) {
     anotar_(id, quien, 'estado', 'Estado: ' + previo + ' → ' + estado);
     if ((previo === 'Hecha') !== (estado === 'Hecha')) recalcularArchivo_(fotosDeTarea_(id));
   }
   registrar_(quien, 'Estado: ' + estado, id, antes['Título']);
-  return { ok: true, datos: { id: id } };
+  return { ok: true, datos: { id: id, version: nuevaVer, conflicto: conflicto || null } };
 }
 
 function vistoTarea_(id, quien) {
@@ -359,7 +627,7 @@ function borrarTarea_(id, quien) {
   var fila = buscarFila_('Tareas', 'ID', id);
   if (!fila) throw new Error('Esa tarea ya no existe.');
   var antes = leerFila_('Tareas', fila);
-  libro_().getSheetByName('Tareas').deleteRow(fila);
+  borrarFila_('Tareas', fila);
   // Sus fotos se quedan en el repositorio (sin esta tarea); su seguimiento se borra con ella.
   var fotos = fotosDeTarea_(id);
   fotos.forEach(function (fid) {
@@ -409,22 +677,71 @@ function guardarElemento_(lista, e, quien) {
   return { ok: true, datos: { id: o['ID'] } };
 }
 
-function borrarElemento_(lista, id, quien) {
+function borrarElemento_(lista, id, quien, d) {
   var L = LISTAS[lista];
   if (!L) throw new Error('Lista desconocida.');
   var fila = buscarFila_(L.hoja, 'ID', id);
   if (!fila) throw new Error('Ese elemento ya no existe.');
   var antes = leerFila_(L.hoja, fila);
-  if (lista === 'responsables' && String(antes['Nombre']) === quien) throw new Error('No puedes borrarte a ti misma/o. Pide a otra persona que lo haga.');
-  var usos = filas_('Tareas').filter(function (t) {
-    return L.enTareas ? String(t[L.enTareas[0]]) === String(id) : String(t['Responsable']) === String(antes['Nombre']);
-  }).length;
-  if (usos && L.enTareas) {
-    return { ok: false, codigo: 'EN_USO', usos: usos,
-             error: '«' + antes['Nombre'] + '» se usa en ' + usos + ' tarea' + (usos === 1 ? '' : 's') + '. Puedes desactivarlo para que no aparezca al crear tareas nuevas.' };
+  var nombreViejo = String(antes['Nombre']);
+
+  if (lista === 'responsables') {
+    if (nombreViejo === quien) throw new Error('No puedes borrarte a ti misma/o. Pide a otra persona que lo haga.');
+    var mTar = matriz_('Tareas');
+    var cabT = mTar.length ? mTar[0].map(String) : [];
+    var cId = cabT.indexOf('ID'), cResp = cabT.indexOf('Responsable'), cEst = cabT.indexOf('Estado');
+    var filasAbiertas = [];
+    for (var i = 1; i < mTar.length; i++) {
+      if (mTar[i][cId] && String(mTar[i][cResp] || '') === nombreViejo && String(mTar[i][cEst] || 'Pendiente') !== 'Hecha') {
+        filasAbiertas.push(i + 1);
+      }
+    }
+    if (filasAbiertas.length) {
+      if (!d || !Object.prototype.hasOwnProperty.call(d, 'pasarA')) {
+        var nAb = filasAbiertas.length;
+        return {
+          ok: false, codigo: 'TAREAS_ABIERTAS', abiertas: nAb,
+          error: 'Tiene ' + nAb + ' tarea' + (nAb === 1 ? ' abierta' : 's abiertas') + '. ¿A quién se las pasamos?'
+        };
+      }
+      var destino = texto_(d.pasarA, 60);
+      if (destino) {
+        var activos = responsablesActivos_().filter(function (n) { return n !== nombreViejo; });
+        if (activos.indexOf(destino) < 0) throw new Error('Elige un responsable activo o «Sin asignar».');
+      }
+      var ahora = ahora_();
+      var etDestino = destino || 'sin asignar';
+      filasAbiertas.forEach(function (numFila) {
+        var tAntes = leerFila_('Tareas', numFila);
+        var nuevaVer = (Number(tAntes['Versión']) || 1) + 1;
+        var u = {
+          'Responsable': destino,
+          'Modificado por': quien,
+          'Modificado el': ahora,
+          'Versión': String(nuevaVer),
+          'Aviso': (destino && destino !== quien) ? quien : ''
+        };
+        escribirFila_('Tareas', numFila, u);
+        var tid = String(tAntes['ID']);
+        guardarHistorialVersion_(tid, nuevaVer, quien, ahora, ['responsable'], destino ? 'se la asignó a ' + destino : 'la dejó sin asignar');
+        anotar_(tid, quien, 'cambio', 'Pasada de ' + nombreViejo + ' a ' + etDestino + ' al borrar a ' + nombreViejo);
+      });
+    }
+    // Las tareas Hechas NO se tocan: conservan el nombre antiguo para el historial.
+    borrarFila_(L.hoja, fila);
+    registrar_(quien, 'Borrar de ' + lista, id, nombreViejo + (filasAbiertas.length ? ' (tareas pasadas a ' + (texto_(d.pasarA, 60) || 'sin asignar') + ')' : ''));
+    return { ok: true, datos: { id: id, reasignadas: filasAbiertas.length } };
   }
-  libro_().getSheetByName(L.hoja).deleteRow(fila);
-  registrar_(quien, 'Borrar de ' + lista, id, antes['Nombre']);
+
+  var usos = filas_('Tareas').filter(function (t) {
+    return String(t[L.enTareas[0]]) === String(id);
+  }).length;
+  if (usos) {
+    return { ok: false, codigo: 'EN_USO', usos: usos,
+             error: '«' + nombreViejo + '» se usa en ' + usos + ' tarea' + (usos === 1 ? '' : 's') + '. Puedes desactivarlo para que no aparezca al crear tareas nuevas.' };
+  }
+  borrarFila_(L.hoja, fila);
+  registrar_(quien, 'Borrar de ' + lista, id, nombreViejo);
   return { ok: true, datos: { id: id } };
 }
 
@@ -432,8 +749,7 @@ function borrarElemento_(lista, id, quien) {
 // PROVEEDORES (agenda de teléfonos y datos de contacto)
 // =====================================================================
 function proveedores_() {
-  var sh = libro_().getSheetByName('Proveedores');
-  if (!sh) return []; // aún no se ha vuelto a ejecutar configurar() tras actualizar
+  if (!hojaOpt_('Proveedores')) return [];
   return filas_('Proveedores').filter(function (f) { return f['ID'] && (f['Empresa'] || f['Servicio']); }).map(function (f) {
     var o = { id: String(f['ID']), activo: f['Activo'] !== 'No', orden: Number(f['Orden']) || 0 };
     Object.keys(PROV).forEach(function (k) { o[k] = f[PROV[k]] == null ? '' : String(f[PROV[k]]); });
@@ -472,7 +788,7 @@ function borrarProveedor_(id, quien) {
   var fila = buscarFila_('Proveedores', 'ID', id);
   if (!fila) throw new Error('Ese proveedor ya no existe.');
   var antes = leerFila_('Proveedores', fila);
-  libro_().getSheetByName('Proveedores').deleteRow(fila);
+  borrarFila_('Proveedores', fila);
   registrar_(quien, 'Borrar proveedor', id, antes['Empresa']);
   return { ok: true, datos: { id: id } };
 }
@@ -505,7 +821,7 @@ function carpetas_() {
 }
 
 function fotos_() {
-  if (!libro_().getSheetByName('Fotos')) return [];
+  if (!hojaOpt_('Fotos')) return [];
   return filas_('Fotos').filter(function (f) { return f['ID'] && f['Archivo ID']; }).map(function (f) {
     return { id: String(f['ID']), fecha: marca_(f['Fecha']), usuario: String(f['Usuario'] || ''), archivo: String(f['Archivo ID']),
              nota: String(f['Nota'] || ''), tareas: lista_(f['Tareas']), archivada: f['Archivada'] === 'Sí' };
@@ -513,7 +829,7 @@ function fotos_() {
 }
 
 function seguimiento_() {
-  if (!libro_().getSheetByName('Seguimiento')) return [];
+  if (!hojaOpt_('Seguimiento')) return [];
   return filas_('Seguimiento').filter(function (f) { return f['ID'] && f['Tarea ID']; }).map(function (f) {
     return { id: String(f['ID']), tareaId: String(f['Tarea ID']), fecha: marca_(f['Fecha']), usuario: String(f['Usuario'] || ''),
              tipo: String(f['Tipo'] || 'nota'), texto: String(f['Texto'] || ''), fotos: lista_(f['Fotos']) };
@@ -588,7 +904,7 @@ function borrarFoto_(id, quien) {
   if (!fila) throw new Error('Esa foto ya no existe.');
   var antes = leerFila_('Fotos', fila);
   try { DriveApp.getFileById(String(antes['Archivo ID'])).setTrashed(true); } catch (e) { /* ya no estaba en Drive */ }
-  libro_().getSheetByName('Fotos').deleteRow(fila);
+  borrarFila_('Fotos', fila);
   var tareas = tareasPorId_();
   lista_(antes['Tareas']).forEach(function (x) { if (tareas[x]) anotar_(x, quien, 'foto', 'Foto borrada del repositorio'); });
   registrar_(quien, 'Borrar foto', id, String(antes['Archivo ID']));
@@ -635,14 +951,14 @@ function borrarAnotacion_(id, quien) {
   var fila = buscarFila_('Seguimiento', 'ID', id);
   if (!fila) throw new Error('Esa entrada ya no existe.');
   var antes = leerFila_('Seguimiento', fila);
-  libro_().getSheetByName('Seguimiento').deleteRow(fila);
+  borrarFila_('Seguimiento', fila);
   registrar_(quien, 'Borrar seguimiento', antes['Tarea ID'], antes['Texto']);
   return { ok: true, datos: { id: id } };
 }
 
 /** Añade una entrada al seguimiento de una tarea. tipo: nota (a mano) · alta · estado · cambio · foto (automáticas). */
 function anotar_(tareaId, quien, tipo, texto, fotos) {
-  if (!libro_().getSheetByName('Seguimiento')) return '';
+  if (!hojaOpt_('Seguimiento')) return '';
   var id = nuevoIdEn_('Seguimiento', 'S');
   anadirFila_('Seguimiento', { 'ID': id, 'Tarea ID': String(tareaId), 'Fecha': ahora_(), 'Usuario': quien, 'Tipo': tipo,
                                'Texto': texto_(texto, 2000), 'Fotos': (fotos || []).join(',') });
@@ -652,16 +968,16 @@ function anotar_(tareaId, quien, tipo, texto, fotos) {
 /** Cambios que se anotan solos al editar una tarea. */
 function cambiosTarea_(a, o) {
   var c = [], v = function (x) { return String(x == null ? '' : x); };
-  if (v(a['Estado'] || 'Pendiente') !== v(o['Estado'])) c.push('Estado: ' + v(a['Estado'] || 'Pendiente') + ' → ' + o['Estado']);
-  if (v(a['Prioridad'] || 'Media') !== v(o['Prioridad'])) c.push('Prioridad: ' + v(a['Prioridad'] || 'Media') + ' → ' + o['Prioridad']);
+  if (v(a['Estado'] || 'Pendiente') !== v(o['Estado'] || 'Pendiente')) c.push('Estado: ' + v(a['Estado'] || 'Pendiente') + ' → ' + v(o['Estado'] || 'Pendiente'));
+  if (v(a['Prioridad'] || 'Media') !== v(o['Prioridad'] || 'Media')) c.push('Prioridad: ' + v(a['Prioridad'] || 'Media') + ' → ' + v(o['Prioridad'] || 'Media'));
   if ((a['Urgente'] === 'Sí') !== (o['Urgente'] === 'Sí')) c.push(o['Urgente'] === 'Sí' ? 'Marcada como urgente' : 'Ya no es urgente');
-  if (v(a['Responsable']) !== v(o['Responsable'])) c.push('Responsable: ' + (v(a['Responsable']) || 'sin asignar') + ' → ' + (o['Responsable'] || 'sin asignar'));
+  if (v(a['Responsable']) !== v(o['Responsable'])) c.push('Responsable: ' + (v(a['Responsable']) || 'sin asignar') + ' → ' + (v(o['Responsable']) || 'sin asignar'));
   return c;
 }
 
 /** Archivo: una foto se mueve a «Archivo» cuando TODAS sus tareas están hechas, y vuelve si alguna se reabre. */
 function recalcularArchivo_(ids) {
-  if (!ids || !ids.length || !libro_().getSheetByName('Fotos')) return;
+  if (!ids || !ids.length || !hojaOpt_('Fotos')) return;
   var tareas = tareasPorId_(), c;
   try { c = carpetas_(); } catch (e) { c = null; }
   ids.forEach(function (fid) {
@@ -677,7 +993,7 @@ function recalcularArchivo_(ids) {
 }
 
 function fotosDeTarea_(tareaId) {
-  if (!libro_().getSheetByName('Fotos')) return [];
+  if (!hojaOpt_('Fotos')) return [];
   return filas_('Fotos').filter(function (f) { return f['ID'] && lista_(f['Tareas']).indexOf(String(tareaId)) >= 0; })
     .map(function (f) { return String(f['ID']); });
 }
@@ -689,10 +1005,14 @@ function tareasPorId_() {
 }
 
 function borrarFilasDonde_(nombre, columna, valor) {
-  var sh = libro_().getSheetByName(nombre);
-  if (!sh) return;
-  var v = sh.getDataRange().getValues(), c = v[0].indexOf(columna);
-  for (var i = v.length - 1; i >= 1; i--) if (String(v[i][c]) === String(valor)) sh.deleteRow(i + 1);
+  if (!hojaOpt_(nombre)) return;
+  var m = matriz_(nombre);
+  if (!m.length) return;
+  var c = m[0].map(String).indexOf(columna);
+  if (c < 0) return;
+  for (var i = m.length - 1; i >= 1; i--) {
+    if (String(m[i][c]) === String(valor)) borrarFila_(nombre, i + 1);
+  }
 }
 
 function lista_(s) { return String(s == null ? '' : s).split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
@@ -709,20 +1029,28 @@ function nuevoIdEn_(hoja, pref) {
 
 function renombrarEnTareas_(lista, id, viejo, nuevo) {
   var L = LISTAS[lista];
-  var sh = libro_().getSheetByName('Tareas');
-  var v = sh.getDataRange().getValues();
+  var m = matriz_('Tareas');
+  if (m.length < 2) return;
+  var cab = m[0].map(String);
   if (!L.enTareas) {
-    var cr = v[0].indexOf('Responsable'), ca = v[0].indexOf('Aviso'), cpor = v[0].indexOf('Aviso por'), cpara = v[0].indexOf('Aviso para');
-    for (var j = 1; j < v.length; j++) {
-      if (String(v[j][cr]) === viejo) sh.getRange(j + 1, cr + 1).setValue(nuevo);
-      if (ca >= 0 && String(v[j][ca]) === viejo) sh.getRange(j + 1, ca + 1).setValue(nuevo);
-      if (cpor >= 0 && String(v[j][cpor]) === viejo) sh.getRange(j + 1, cpor + 1).setValue(nuevo);
-      if (cpara >= 0 && String(v[j][cpara]) === viejo) sh.getRange(j + 1, cpara + 1).setValue(nuevo);
+    var cr = cab.indexOf('Responsable'), ca = cab.indexOf('Aviso'), cpor = cab.indexOf('Aviso por'), cpara = cab.indexOf('Aviso para');
+    for (var j = 1; j < m.length; j++) {
+      var cam = {}, toc = false;
+      if (cr >= 0 && String(m[j][cr]) === viejo) { cam['Responsable'] = nuevo; toc = true; }
+      if (ca >= 0 && String(m[j][ca]) === viejo) { cam['Aviso'] = nuevo; toc = true; }
+      if (cpor >= 0 && String(m[j][cpor]) === viejo) { cam['Aviso por'] = nuevo; toc = true; }
+      if (cpara >= 0 && String(m[j][cpara]) === viejo) { cam['Aviso para'] = nuevo; toc = true; }
+      if (toc) escribirFila_('Tareas', j + 1, cam);
     }
     return;
   }
-  var ci = v[0].indexOf(L.enTareas[0]), cn = v[0].indexOf(L.enTareas[1]);
-  for (var i = 1; i < v.length; i++) if (String(v[i][ci]) === String(id)) sh.getRange(i + 1, cn + 1).setValue(nuevo);
+  var ci = cab.indexOf(L.enTareas[0]), cn = cab.indexOf(L.enTareas[1]);
+  for (var i = 1; i < m.length; i++) {
+    if (ci >= 0 && cn >= 0 && String(m[i][ci]) === String(id)) {
+      var u = {}; u[L.enTareas[1]] = nuevo;
+      escribirFila_('Tareas', i + 1, u);
+    }
+  }
 }
 
 function responsablesActivos_() {
@@ -743,79 +1071,190 @@ function buscarElemento_(lista, id) {
 }
 
 // =====================================================================
-// UTILIDADES
+// UTILIDADES, CACHÉ DE LECTURA POR ACCIÓN Y ARCHIVO ANUAL DE REGISTRO
 // =====================================================================
-function libro_() { return HOJA_ID ? SpreadsheetApp.openById(HOJA_ID) : SpreadsheetApp.getActiveSpreadsheet(); }
+var MEM_ = { ss: null, id: null, hojas: {}, datos: {} };
+
+function limpiarCacheMemoria_() {
+  MEM_ = { ss: null, id: null, hojas: {}, datos: {} };
+}
+
+function libro_() {
+  var id = hojaIdActual_();
+  if (!MEM_.ss || MEM_.id !== id) {
+    MEM_.ss = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+    MEM_.id = id;
+    MEM_.hojas = {};
+    MEM_.datos = {};
+  }
+  return MEM_.ss;
+}
+
+function hojaOpt_(nombre) {
+  var ss = libro_();
+  if (!Object.prototype.hasOwnProperty.call(MEM_.hojas, nombre)) {
+    MEM_.hojas[nombre] = ss.getSheetByName(nombre) || null;
+  }
+  return MEM_.hojas[nombre];
+}
+
+function hoja_(nombre) {
+  var sh = hojaOpt_(nombre);
+  if (!sh) throw new Error('Falta la pestaña «' + nombre + '». Ejecuta configurar().');
+  return sh;
+}
+
+function matriz_(nombre) {
+  var sh = hoja_(nombre);
+  if (!MEM_.datos[nombre]) {
+    var lr = sh.getLastRow(), lc = sh.getLastColumn();
+    MEM_.datos[nombre] = (lr > 0 && lc > 0) ? sh.getDataRange().getValues() : [];
+  }
+  return MEM_.datos[nombre];
+}
 
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
 
 function asegurarCabeceras_(nombre) {
-  var sh = libro_().getSheetByName(nombre);
+  var sh = hoja_(nombre);
   var cab = HOJAS[nombre];
-  var actual = cabecera_(nombre);
+  var m = matriz_(nombre);
+  if (!m.length) {
+    sh.getRange(1, 1, 1, cab.length).setValues([cab]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    m.push(cab.slice());
+    return;
+  }
+  var actual = m[0].map(String);
   // Las columnas que falten se añaden al final, sin mover las existentes.
   cab.forEach(function (c) {
     if (actual.indexOf(c) < 0) {
-      var col = sh.getLastColumn() + 1;
+      var col = actual.length + 1;
       sh.getRange(1, col).setValue(c).setFontWeight('bold');
-      sh.getRange(2, col, sh.getMaxRows() - 1, 1).setNumberFormat('@');
+      sh.getRange(2, col, Math.max(1, sh.getMaxRows() - 1), 1).setNumberFormat('@');
       actual.push(c);
+      m[0].push(c);
+      for (var i = 1; i < m.length; i++) m[i].push('');
     }
   });
 }
 
-function hoja_(nombre) {
-  var sh = libro_().getSheetByName(nombre);
-  if (!sh) throw new Error('Falta la pestaña «' + nombre + '». Ejecuta configurar().');
-  return sh;
-}
-
 function filas_(nombre) {
-  var v = hoja_(nombre).getDataRange().getValues();
+  var v = matriz_(nombre);
   if (v.length < 2) return [];
-  var cab = v[0];
+  var cab = v[0].map(String);
   return v.slice(1).map(function (f) { var o = {}; cab.forEach(function (c, i) { o[c] = f[i]; }); return o; });
 }
 
 function cabecera_(nombre) {
-  var sh = hoja_(nombre);
-  return sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0].map(String);
+  var m = matriz_(nombre);
+  return m.length ? m[0].map(String) : [];
 }
 
 function leerFila_(nombre, fila) {
-  var cab = cabecera_(nombre);
-  var v = hoja_(nombre).getRange(fila, 1, 1, cab.length).getValues()[0];
-  var o = {}; cab.forEach(function (c, i) { o[c] = v[i]; });
+  var m = matriz_(nombre);
+  var cab = m.length ? m[0].map(String) : [];
+  var v = m[fila - 1] || [];
+  var o = {}; cab.forEach(function (c, i) { o[c] = v[i] == null ? '' : v[i]; });
   return o;
 }
 
 /** Escribe solo las columnas indicadas (por nombre de cabecera), sin tocar las demás. */
 function escribirFila_(nombre, fila, o) {
   asegurarCabeceras_(nombre);
-  var sh = hoja_(nombre), cab = cabecera_(nombre);
-  var v = sh.getRange(fila, 1, 1, cab.length).getValues()[0];
+  var sh = hoja_(nombre), m = matriz_(nombre), cab = m[0].map(String);
+  var v = (m[fila - 1] || []).slice();
+  while (v.length < cab.length) v.push('');
   cab.forEach(function (c, i) { if (Object.prototype.hasOwnProperty.call(o, c)) v[i] = o[c]; });
   sh.getRange(fila, 1, 1, cab.length).setValues([v]);
+  m[fila - 1] = v;
 }
 
 function anadirFila_(nombre, o) {
   asegurarCabeceras_(nombre);
-  var cab = cabecera_(nombre);
-  hoja_(nombre).appendRow(cab.map(function (c) { return o[c] == null ? '' : o[c]; }));
+  var m = matriz_(nombre), cab = m[0].map(String);
+  var filaArr = cab.map(function (c) { return o[c] == null ? '' : o[c]; });
+  hoja_(nombre).appendRow(filaArr);
+  m.push(filaArr);
+}
+
+function borrarFila_(nombre, fila) {
+  var m = matriz_(nombre);
+  hoja_(nombre).deleteRow(fila);
+  if (m.length >= fila) m.splice(fila - 1, 1);
 }
 
 function buscarFila_(nombre, columna, valor) {
   if (!valor) return 0;
-  var v = hoja_(nombre).getDataRange().getValues();
-  var c = v[0].indexOf(columna);
+  var v = matriz_(nombre);
+  if (v.length < 2) return 0;
+  var c = v[0].map(String).indexOf(columna);
+  if (c < 0) return 0;
   for (var i = 1; i < v.length; i++) if (String(v[i][c]) === String(valor)) return i + 1;
   return 0;
 }
 
+function archivarRegistroSiToca_() {
+  var props = PropertiesService.getScriptProperties();
+  if (!props) return;
+  var hoy = Utilities.formatDate(new Date(), ZONA, 'yyyy-MM-dd');
+  if (props.getProperty('REGISTRO_ARCHIVO_DIA') === hoy) return;
+  props.setProperty('REGISTRO_ARCHIVO_DIA', hoy);
+
+  if (!hojaOpt_('Registro')) return;
+  var v = matriz_('Registro');
+  if (v.length < 2) return;
+  var ahora = new Date();
+  var corte = Utilities.formatDate(new Date(ahora.getFullYear() - 1, ahora.getMonth(), ahora.getDate()), ZONA, 'yyyy-MM-dd');
+  var cabArch = HOJAS['Registro archivo'];
+  var viejas = [], indices = [];
+  for (var i = 1; i < v.length; i++) {
+    var fTxt = marca_(v[i][0]).slice(0, 10);
+    if (fTxt && fTxt < corte) {
+      var filaCopia = [];
+      for (var j = 0; j < cabArch.length; j++) filaCopia.push(v[i][j] == null ? '' : v[i][j]);
+      viejas.push(filaCopia);
+      indices.push(i + 1); // número de fila 1-based en Registro
+    }
+  }
+  if (!viejas.length) return;
+
+  var ss = libro_();
+  var shArch = hojaOpt_('Registro archivo');
+  if (!shArch) {
+    shArch = ss.insertSheet('Registro archivo');
+    MEM_.hojas['Registro archivo'] = shArch;
+  }
+  if (shArch.getLastRow() === 0) {
+    shArch.getRange(1, 1, 1, cabArch.length).setValues([cabArch]).setFontWeight('bold');
+    shArch.setFrozenRows(1);
+    shArch.getRange(2, 1, Math.max(1, shArch.getMaxRows() - 1), cabArch.length).setNumberFormat('@');
+  }
+  var destFila = shArch.getLastRow() + 1;
+  shArch.getRange(destFila, 1, viejas.length, cabArch.length).setValues(viejas);
+  delete MEM_.datos['Registro archivo'];
+
+  // Borrar bloques contiguos de abajo arriba en Registro
+  var shReg = hoja_('Registro');
+  var k = indices.length - 1;
+  while (k >= 0) {
+    var fin = indices[k], ini = fin;
+    while (k > 0 && indices[k - 1] === ini - 1) { ini = indices[k - 1]; k--; }
+    var cuantos = fin - ini + 1;
+    if (shReg.deleteRows) shReg.deleteRows(ini, cuantos);
+    else { for (var r = fin; r >= ini; r--) shReg.deleteRow(r); }
+    k--;
+  }
+  delete MEM_.datos['Registro'];
+}
+
 function registrar_(quien, accion, id, detalle) {
-  hoja_('Registro').appendRow([ahora_(), quien, accion, id || '', texto_(detalle, 200)]);
+  archivarRegistroSiToca_();
+  var fila = [ahora_(), quien, accion, id || '', texto_(detalle, 200)];
+  hoja_('Registro').appendRow(fila);
+  if (MEM_.datos['Registro']) MEM_.datos['Registro'].push(fila);
 }
 
 function nuevoId_() {
