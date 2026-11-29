@@ -1,19 +1,20 @@
-/* Tareas y mantenimiento – tareas de la casa, fotos, seguimiento y agenda de proveedores (v1.5.0) */
+/* Tareas y mantenimiento – tareas de la casa, fotos, seguimiento y agenda de proveedores (v1.5.1) */
 (function () {
   'use strict';
   var C = window.CONFIG || {};
   var DEMO = !C.API_URL;
-  var VERSION = '1.5.0';
+  var VERSION = '1.5.1';
   var S = { pin: null, quien: null, datos: null, sinConexion: false,
-            f: { estado: 'abiertas', cat: '', esp: '', resp: '', agrupar: 'importancia', texto: '', soloUrg: false },
+            f: { estado: 'abiertas', cat: '', esp: '', resp: '', agrupar: 'importancia', texto: '', soloUrg: false, soloVenc: false },
             gruposLista: {}, detEdit: null, textoHechas: '', hechasAntiguas: null,
             prov: { texto: '', inactivos: false, abiertos: {} },
             fotosF: 'sin', seg: {}, borrador: {}, nuevasFotos: [], driveNoVa: false };
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
   var vista = $('#vista');
-  var ESTADOS = ['Pendiente', 'En curso', 'Esperando', 'Hecha'];
+  var ESTADOS = ['Pendiente', 'En curso', 'Hecha'];
   var PRIORIDADES = ['Alta', 'Media', 'Baja'];
+  var UNIDADES_REP = ['días', 'semanas', 'meses', 'años'];
   var LISTAS = {
     espacios: { titulo: 'Espacios', uno: 'espacio', extra: true },
     categorias: { titulo: 'Categorías', uno: 'categoría' },
@@ -46,6 +47,32 @@
   function aTexto(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
   function hoyTxt() { return aTexto(new Date()); }
   function sumaDias(s, n) { var p = s.split('-'); var d = new Date(+p[0], +p[1] - 1, +p[2]); d.setDate(d.getDate() + n); return aTexto(d); }
+  function sumarPeriodo(isoBase, cada, unidad) {
+    var p = String(isoBase || '').split('-');
+    var y = +p[0], m = +p[1] - 1, dia = +p[2];
+    var n = Math.max(1, Math.floor(Number(cada) || 1));
+    if (unidad === 'días') return aTexto(new Date(y, m, dia + n));
+    if (unidad === 'semanas') return aTexto(new Date(y, m, dia + n * 7));
+    var totalMeses = (y * 12 + m) + (unidad === 'años' ? n * 12 : n);
+    var ny = Math.floor(totalMeses / 12), nm = totalMeses % 12;
+    var maxDia = new Date(ny, nm + 1, 0).getDate();
+    return aTexto(new Date(ny, nm, Math.min(dia, maxDia)));
+  }
+  function textoRepeticionSinIcono(cada, unidad) {
+    var n = Math.floor(Number(cada) || 0);
+    if (!unidad || n < 1) return '';
+    if (n === 1) return 'cada ' + ({ 'días': 'día', 'semanas': 'semana', 'meses': 'mes', 'años': 'año' }[unidad] || unidad);
+    return 'cada ' + n + ' ' + unidad;
+  }
+  function textoRepeticion(cada, unidad) {
+    var t = textoRepeticionSinIcono(cada, unidad);
+    return t ? '↻ ' + t : '';
+  }
+  function textoAyudaRepeticion(limite, cada, unidad) {
+    var n = Math.floor(Number(cada) || 0);
+    if (!unidad || n < 1) return '';
+    return 'Al marcarla Hecha se crea la siguiente con fecha ' + legible(sumarPeriodo(limite || hoyTxt(), n, unidad));
+  }
   function legible(s) { var m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}:\d{2}))?/); return m ? m[3] + '/' + m[2] + '/' + m[1] + (m[4] ? ' ' + m[4] : '') : (s || ''); }
   function corta(s) { var m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3] + '/' + m[2] : ''; }
   function sinAcentos(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
@@ -94,9 +121,9 @@
           var r;
           p({ titulo: 'Grifo del lavabo gotea', espacioId: 'E005', lugar: 'Baño planta baja, junto al comedor', categoriaId: 'C001', prioridad: 'Alta', urgente: true, limite: sumaDias(hoyTxt(), 2), descripcion: 'Gotea aunque se cierre del todo. Puede ser la zapata.' });
           p({ titulo: 'Fluorescente fundido', espacioId: 'E008', lugar: 'Pasillo de la primera planta', categoriaId: 'C002', prioridad: 'Media' });
-          p({ titulo: 'Pintar la pared con humedad', espacioId: 'E003', lugar: 'Sala grande', categoriaId: 'C003', prioridad: 'Baja', estado: 'Esperando', notas: 'Esperando a que seque antes de pintar.' });
+          p({ titulo: 'Pintar la pared con humedad', espacioId: 'E003', lugar: 'Sala grande', categoriaId: 'C003', prioridad: 'Baja', estado: 'En curso', notas: 'Dejar secar bien antes de pintar.' });
           p({ titulo: 'Comprar bombillas y pilas', espacioId: 'E011', categoriaId: 'C010', prioridad: 'Media', limite: sumaDias(hoyTxt(), -1) });
-          p({ titulo: 'Revisar extintores', espacioId: 'E001', categoriaId: 'C009', prioridad: 'Alta', estado: 'En curso', responsable: 'Carlos', limite: sumaDias(hoyTxt(), 10) });
+          p({ titulo: 'Revisar extintores', espacioId: 'E001', categoriaId: 'C009', prioridad: 'Alta', estado: 'En curso', responsable: 'Carlos', limite: sumaDias(hoyTxt(), 10), repetirCada: 1, repetirUnidad: 'años' });
           r = p({ titulo: 'Engrasar la puerta de la capilla', espacioId: 'E002', categoriaId: 'C004', prioridad: 'Baja' });
           if (r && r.ok) window.atender({ pin: PIN_DEMO, quien: 'Gema', accion: 'cambiarEstado', datos: { id: r.datos.id, estado: 'Hecha' } });
           lsSet('demoIniciada', true);
@@ -188,9 +215,9 @@
         (x.limite || '9999').localeCompare(y.limite || '9999') || String(x.creadoEl).localeCompare(String(y.creadoEl));
     });
   }
-  function claseEstado(e) { return { 'Pendiente': 'pendiente', 'En curso': 'encurso', 'Esperando': 'esperando', 'Hecha': 'hecha' }[e] || 'pendiente'; }
+  function claseEstado(e) { return { 'Pendiente': 'pendiente', 'En curso': 'encurso', 'Hecha': 'hecha' }[e] || 'pendiente'; }
   function clasePrio(t) { return t.estado === 'Hecha' ? 'hecha' : t.urgente ? 'urgente' : (t.prioridad || 'Media').toLowerCase(); }
-  function vencida(t) { return t.limite && t.estado !== 'Hecha' && t.limite < hoyTxt(); }
+  function vencida(t) { return !!(t.limite && t.estado !== 'Hecha' && t.limite < hoyTxt()); }
   function nombreEspacio(t) { var e = elemento('espacios', t.espacioId); return e ? e.nombre : (t.espacio || ''); }
   function nombreCategoria(t) { var e = elemento('categorias', t.categoriaId); return e ? e.nombre : (t.categoria || ''); }
   function codigoEspacio(t) { var e = elemento('espacios', t.espacioId); return e && e.codigo ? e.codigo : ''; }
@@ -200,6 +227,10 @@
   }
   function esNuevaMia(t) { return !!(S.quien && t.estado !== 'Hecha' && t.responsable === S.quien && t.aviso); }
   function nuevasMias() { return tareas().filter(esNuevaMia); }
+  function tareasGlobo() {
+    // D26 punto 1: cuenta TODAS las vencidas y las nuevas asignadas a mí, sin contar dos veces la que sea ambas cosas.
+    return tareas().filter(function (t) { return t.estado !== 'Hecha' && (vencida(t) || esNuevaMia(t)); });
+  }
   function textoAvisoAsignadas(lista) {
     var por = [];
     lista.forEach(function (t) { if (t.aviso && por.indexOf(t.aviso) < 0) por.push(t.aviso); });
@@ -211,7 +242,7 @@
   }
   function actualizarGlobo() {
     var g = $('#numNuevas'); if (!g) return;
-    var n = nuevasMias().length;
+    var n = tareasGlobo().length;
     g.textContent = n ? String(n) : '';
     g.hidden = !n;
   }
@@ -442,6 +473,8 @@
     if (t.responsable) e += '<span class="etiqueta persona">' + esc(t.responsable) + '</span>';
     if (t.limite && t.estado !== 'Hecha') e += '<span class="etiqueta ' + (vencida(t) ? 'vencida' : 'fecha') + '">' + (vencida(t) ? 'Venció ' : 'Hasta ') + corta(t.limite) + '</span>';
     if (t.estado === 'Hecha' && t.hechaEl) e += '<span class="etiqueta fecha">' + legible(String(t.hechaEl).slice(0, 10)) + '</span>';
+    var tr = textoRepeticion(t.repetirCada, t.repetirUnidad);
+    if (tr) e += '<span class="etiqueta rep">' + esc(tr) + '</span>';
     var nf = fotosDe(t.id).length;
     if (nf) e += '<span class="etiqueta foto">' + nf + ' foto' + (nf === 1 ? '' : 's') + '</span>';
     return e ? '<div class="etiquetas">' + e + '</div>' : '';
@@ -494,9 +527,11 @@
   }
   function tareasVisiblesLista() {
     var f = S.f;
+    if (f.estado === 'Esperando') f.estado = 'abiertas';
     var abiertas = tareas().filter(function (t) { return t.estado !== 'Hecha'; });
     var base = abiertas.filter(function (t) {
-      return (!f.cat || t.categoriaId === f.cat) && (!f.esp || t.espacioId === f.esp) && (!f.soloUrg || t.urgente) && coincideResp(t, f.resp) && coincide(t, f.texto);
+      return (!f.cat || t.categoriaId === f.cat) && (!f.esp || t.espacioId === f.esp) &&
+        (!f.soloUrg || t.urgente) && (!f.soloVenc || vencida(t)) && coincideResp(t, f.resp) && coincide(t, f.texto);
     });
     return ordenar(base.filter(function (t) { return f.estado === 'abiertas' || t.estado === f.estado; }));
   }
@@ -510,9 +545,17 @@
     todo[criterio][clave] = !!abierto;
     lsSet('gruposLista', todo);
   }
+  function gruposParaLista(visibles, criterio) {
+    var venc = ordenar(visibles.filter(vencida));
+    var resto = visibles.filter(function (t) { return !vencida(t); });
+    var grupos = [];
+    if (venc.length) grupos.push({ titulo: 'Vencidas', tituloLista: '⏰ Vencidas', clase: 'vencidas', items: venc });
+    if (resto.length) grupos = grupos.concat(agruparParaPdf(resto, criterio));
+    return grupos;
+  }
   function htmlGruposLista(visibles, criterio, buscando) {
     var mem = estadoGruposLista(criterio);
-    return '<div class="grupos-lista">' + agruparParaPdf(visibles, criterio).map(function (g) {
+    return '<div class="grupos-lista">' + gruposParaLista(visibles, criterio).map(function (g) {
       var tit = g.tituloLista || g.titulo;
       var clave = g.titulo;
       var abierto = buscando ? true : (mem[clave] != null ? mem[clave] : true);
@@ -523,29 +566,34 @@
   }
   function pintarLista() {
     var f = S.f;
+    if (f.estado === 'Esperando') f.estado = 'abiertas';
     var agrGuardado = lsGet('agruparLista');
     if (agrGuardado && CRITERIOS_PDF.some(function (c) { return c.id === agrGuardado; })) f.agrupar = agrGuardado;
     var abiertas = tareas().filter(function (t) { return t.estado !== 'Hecha'; });
     var nuevas = nuevasMias();
     var base = abiertas.filter(function (t) {
-      return (!f.cat || t.categoriaId === f.cat) && (!f.esp || t.espacioId === f.esp) && (!f.soloUrg || t.urgente) && coincideResp(t, f.resp) && coincide(t, f.texto);
+      return (!f.cat || t.categoriaId === f.cat) && (!f.esp || t.espacioId === f.esp) &&
+        (!f.soloUrg || t.urgente) && (!f.soloVenc || vencida(t)) && coincideResp(t, f.resp) && coincide(t, f.texto);
     });
     var cuenta = function (e) { return base.filter(function (t) { return e === 'abiertas' || t.estado === e; }).length; };
     var visibles = ordenar(base.filter(function (t) { return f.estado === 'abiertas' || t.estado === f.estado; }));
-    var hayFiltro = f.cat || f.esp || f.resp || f.soloUrg || f.texto;
+    var hayFiltro = f.cat || f.esp || f.resp || f.soloUrg || f.soloVenc || f.texto;
     var viendoMias = f.resp === '__yo__';
     vista.innerHTML =
       (nuevas.length ? '<button class="aviso-asig" id="fAvisoAsig"><span>' + textoAvisoAsignadas(nuevas) + '</span><small>' + (viendoMias ? 'Viendo mis tareas' : 'Ver mis tareas') + '</small></button>' : '') +
       '<div class="buscador">' + ICO.buscar + '<input class="entrada" id="fTexto" type="search" placeholder="Buscar…" value="' + esc(f.texto) + '"></div>' +
-      '<div class="segmento cuatro" id="fEstado">' +
-      [['abiertas', 'Todas'], ['Pendiente', 'Pendientes'], ['En curso', 'En curso'], ['Esperando', 'Esperando']].map(function (x) {
+      '<div class="segmento tres" id="fEstado">' +
+      [['abiertas', 'Todas'], ['Pendiente', 'Pendientes'], ['En curso', 'En curso']].map(function (x) {
         return '<button data-e="' + x[0] + '" class="' + (f.estado === x[0] ? 'activo' : '') + '">' + x[1] + '<small>' + cuenta(x[0]) + '</small></button>';
       }).join('') + '</div>' +
       '<div class="filtros"><select class="entrada' + (f.esp ? ' activo' : '') + '" id="fEsp">' + opciones('espacios', f.esp, 'Todos los espacios') + '</select>' +
       '<select class="entrada' + (f.cat ? ' activo' : '') + '" id="fCat">' + opciones('categorias', f.cat, 'Todas las categorías') + '</select>' +
       '<select class="entrada' + (f.resp ? ' activo' : '') + '" id="fResp">' + opcionesResponsableFiltro(f.resp, abiertas) + '</select>' +
       '<select class="entrada' + (f.agrupar !== 'importancia' ? ' activo' : '') + '" id="fAgrupar">' + opcionesAgrupar(f.agrupar || 'importancia') + '</select></div>' +
-      '<div class="resumen"><div class="resumen-checks"><label class="sub check"><input type="checkbox" id="fUrg"' + (f.soloUrg ? ' checked' : '') + '> Solo urgentes</label></div>' +
+      '<div class="resumen"><div class="resumen-checks">' +
+      '<label class="sub check"><input type="checkbox" id="fUrg"' + (f.soloUrg ? ' checked' : '') + '> Solo urgentes</label>' +
+      '<label class="sub check"><input type="checkbox" id="fVenc"' + (f.soloVenc ? ' checked' : '') + '> Solo vencidas</label>' +
+      '</div>' +
       (hayFiltro ? '<button class="limpiar" id="fLimpiar">Quitar filtros</button>' : '') + '</div>' +
       (visibles.length ? htmlGruposLista(visibles, f.agrupar || 'importancia', !!f.texto)
         : '<div class="vacio">' + (abiertas.length ? 'Nada con estos filtros.' : '¡Todo al día! No hay tareas pendientes.') + '</div>');
@@ -564,7 +612,8 @@
     $('#fResp').onchange = function () { S.f.resp = this.value; pintarLista(); };
     $('#fAgrupar').onchange = function () { S.f.agrupar = this.value; lsSet('agruparLista', this.value); pintarLista(); };
     $('#fUrg').onchange = function () { S.f.soloUrg = this.checked; pintarLista(); };
-    if ($('#fLimpiar')) $('#fLimpiar').onclick = function () { S.f = { estado: S.f.estado, cat: '', esp: '', resp: '', agrupar: S.f.agrupar || 'importancia', texto: '', soloUrg: false }; pintarLista(); };
+    $('#fVenc').onchange = function () { S.f.soloVenc = this.checked; pintarLista(); };
+    if ($('#fLimpiar')) $('#fLimpiar').onclick = function () { S.f = { estado: S.f.estado, cat: '', esp: '', resp: '', agrupar: S.f.agrupar || 'importancia', texto: '', soloUrg: false, soloVenc: false }; pintarLista(); };
     $$('details.grupo-lista', vista).forEach(function (d) {
       d.addEventListener('toggle', function () {
         if (!S.f.texto) guardarEstadoGrupoLista(S.f.agrupar || 'importancia', d.dataset.gclave, d.open);
@@ -615,6 +664,10 @@
       if (bor[k] !== undefined && String(orig[k] || '').trim() !== String(bor[k] || '').trim()) c[k] = bor[k];
     });
     if (bor.urgente !== undefined && !!orig.urgente !== !!bor.urgente) c.urgente = !!bor.urgente;
+    var rOrigU = String(orig.repetirUnidad || ''), rOrigC = rOrigU ? (Math.floor(Number(orig.repetirCada) || 0)) : 0;
+    var rBorU = String(bor.repetirUnidad || ''), rBorC = rBorU ? (Math.floor(Number(bor.repetirCada) || 0)) : 0;
+    if (rBorC < 1) { rBorC = 0; rBorU = ''; }
+    if (rOrigC !== rBorC || rOrigU !== rBorU) { c.repetirCada = rBorC; c.repetirUnidad = rBorU; }
     return c;
   }
   function diferenciasTarea(orig, bor) {
@@ -690,6 +743,17 @@
       filaEditable('limite', 'Fecha límite',
         v.limite ? '<span' + (vencida(v) ? ' style="color:var(--tel)"' : '') + '>' + legible(v.limite) + '</span>' : '', 'Sin fecha',
         '<input class="in-linea" id="ed_limite" type="date" value="' + esc(v.limite) + '">') +
+      (campo === 'repetir'
+        ? '<div class="rep-inline" data-ed="repetir"><span style="font-size:13px;color:var(--texto-2);font-weight:600">Repetir cada</span>' +
+          '<div class="fila-rep">' +
+          '<input class="entrada rep-num" id="ed_repCada" type="number" min="1" max="999" inputmode="numeric" placeholder="—" value="' + (v.repetirUnidad && v.repetirCada ? esc(v.repetirCada) : '') + '">' +
+          '<select class="entrada" id="ed_repUnidad"><option value="">No se repite</option>' +
+          UNIDADES_REP.map(function (u) { return '<option value="' + u + '"' + (v.repetirUnidad === u ? ' selected' : '') + '>' + u + '</option>'; }).join('') +
+          '</select></div>' +
+          '<p class="ayuda-rep" id="ed_repAyuda"' + (v.repetirUnidad && v.repetirCada ? '' : ' hidden') + '>' + esc(textoAyudaRepeticion(v.limite, v.repetirCada, v.repetirUnidad)) + '</p></div>'
+        : filaEditable('repetir', 'Repetir cada', esc(textoRepeticionSinIcono(v.repetirCada, v.repetirUnidad)), 'No se repite', '') +
+          (v.repetirUnidad && v.repetirCada && v.estado !== 'Hecha' && !t.siguienteId
+            ? '<p class="ayuda-rep" style="margin:-2px 0 6px">' + esc(textoAyudaRepeticion(v.limite, v.repetirCada, v.repetirUnidad)) + '</p>' : '')) +
       '</div>' +
       '<div class="bloque-ed" data-ed="descripcion"><h3><span>Descripción</span><small>✎</small></h3>' +
       (campo === 'descripcion'
@@ -705,7 +769,7 @@
       (!ed.sucio && mostrarWa(t) ? '<div style="margin-top:12px">' + htmlBloqueWa(t) + '</div>' : '') +
       (ed.sucio ? '<div class="pie-cambios" id="dBarraCambios"><button type="button" class="btn borde" id="dDescartar">Descartar</button><button type="button" class="btn" id="dGuardar">Guardar cambios</button></div>' : '') +
       '</div>' +
-      '<div class="tarjeta estado-rapido"><h2>Estado</h2><div class="segmento cuatro" id="dEstado">' +
+      '<div class="tarjeta estado-rapido"><h2>Estado</h2><div class="segmento tres" id="dEstado">' +
       ESTADOS.map(function (e) { return '<button data-e="' + e + '" class="e-' + claseEstado(e) + (t.estado === e ? ' activo' : '') + '">' + e + '</button>'; }).join('') +
       '</div></div>' +
       bloqueFotosTarea(t) + bloqueSeguimiento(t) +
@@ -723,6 +787,12 @@
       if ($('#ed_categoriaId')) v.categoriaId = $('#ed_categoriaId').value;
       if ($('#ed_responsable')) v.responsable = $('#ed_responsable').value;
       if ($('#ed_limite')) v.limite = $('#ed_limite').value;
+      if ($('#ed_repUnidad')) {
+        var uR = $('#ed_repUnidad').value;
+        var cR = Math.floor(Number(($('#ed_repCada') && $('#ed_repCada').value) || 0));
+        if (!uR) { v.repetirUnidad = ''; v.repetirCada = 0; }
+        else { v.repetirUnidad = uR; v.repetirCada = cR >= 1 ? cR : 1; }
+      }
       if ($('#ed_descripcion')) v.descripcion = $('#ed_descripcion').value;
       if ($('#ed_notas')) v.notas = $('#ed_notas').value;
       ed.sucio = diferenciasTarea(ed.base, v);
@@ -734,10 +804,10 @@
         if (ev.target.closest('input, select, textarea, .segmento, .urg-chip')) return;
         recogerCampoActivo();
         var nuevoCampo = el.dataset.ed;
-        ed.campo = (ed.campo === nuevoCampo && nuevoCampo === 'prioridad') ? null : nuevoCampo;
+        ed.campo = (ed.campo === nuevoCampo && (nuevoCampo === 'prioridad' || nuevoCampo === 'repetir')) ? null : nuevoCampo;
         pintarDetalle(t.id);
         setTimeout(function () {
-          var inp = $('#ed_' + ed.campo);
+          var inp = $(ed.campo === 'repetir' ? '#ed_repUnidad' : '#ed_' + ed.campo);
           if (inp && inp.focus) {
             inp.focus();
             if (inp.setSelectionRange && inp.type === 'text') inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -795,6 +865,39 @@
       ed.sucio = diferenciasTarea(ed.base, v);
       pintarDetalle(t.id);
     };
+    if ($('#ed_repUnidad')) $('#ed_repUnidad').onchange = function () {
+      if (!this.value) {
+        v.repetirUnidad = '';
+        v.repetirCada = 0;
+      } else {
+        v.repetirUnidad = this.value;
+        var nAct = Math.floor(Number(($('#ed_repCada') && $('#ed_repCada').value) || v.repetirCada || 0));
+        v.repetirCada = nAct >= 1 ? nAct : 1;
+      }
+      ed.sucio = diferenciasTarea(ed.base, v);
+      pintarDetalle(t.id);
+    };
+    if ($('#ed_repCada')) $('#ed_repCada').oninput = function () {
+      var n = Math.floor(Number(this.value) || 0);
+      if (n >= 1 && !v.repetirUnidad) {
+        v.repetirUnidad = 'meses';
+        if ($('#ed_repUnidad')) $('#ed_repUnidad').value = 'meses';
+      }
+      v.repetirCada = n >= 1 ? n : 0;
+      if ($('#ed_repAyuda')) {
+        var ay = textoAyudaRepeticion(v.limite, v.repetirCada, v.repetirUnidad);
+        $('#ed_repAyuda').textContent = ay;
+        $('#ed_repAyuda').hidden = !ay;
+      }
+      var antes = ed.sucio;
+      ed.sucio = diferenciasTarea(ed.base, v);
+      if (antes !== ed.sucio) {
+        var valTxt = this.value;
+        pintarDetalle(t.id);
+        var nuevoNum = $('#ed_repCada');
+        if (nuevoNum) { nuevoNum.value = valTxt; nuevoNum.focus(); }
+      }
+    };
 
     if ($('#dDescartar')) $('#dDescartar').onclick = function () {
       S.detEdit = null;
@@ -846,6 +949,7 @@
         }
         pintar();
         if (d && d.conflicto) modalConflicto(d.conflicto);
+        else if (d && d.siguiente && d.siguiente.limite) toast('Estado: ' + nuevoEst + ' · Siguiente revisión: ' + legible(d.siguiente.limite));
         else toast('Estado: ' + nuevoEst);
       }, function () {});
     };
@@ -1159,9 +1263,11 @@
     var t = id ? tarea(id) : null;
     if (id && !t) { vista.innerHTML = botonVolver() + '<div class="vacio">Esta tarea ya no existe.</div>'; return enlazarVolver(); }
     if (!t) S.nuevasFotos = [];
-    var v = t ? JSON.parse(JSON.stringify(t)) : { titulo: '', espacioId: S.f.esp || '', categoriaId: S.f.cat || '', lugar: '', prioridad: 'Media', urgente: false, estado: 'Pendiente', responsable: '', limite: '', descripcion: '', notas: '' };
+    var v = t ? JSON.parse(JSON.stringify(t)) : { titulo: '', espacioId: S.f.esp || '', categoriaId: S.f.cat || '', lugar: '', prioridad: 'Media', urgente: false, estado: 'Pendiente', responsable: '', limite: '', repetirCada: 0, repetirUnidad: '', descripcion: '', notas: '' };
     var resp = lista('responsables').filter(function (r) { return r.activo || r.nombre === v.responsable; }).map(function (r) { return r.nombre; });
-    if (v.responsable && resp.indexOf(v.responsable) < 0) resp.push(v.responsable);
+    if (v.responsable && resp.indexOf(v.responsable) < 0) respListPush(resp, v.responsable);
+    function respListPush(a, x) { if (a.indexOf(x) < 0) a.push(x); }
+    var ayIni = textoAyudaRepeticion(v.limite, v.repetirCada, v.repetirUnidad);
     vista.innerHTML = (t ? botonVolver() : '') +
       '<div class="tarjeta">' +
       '<label class="campo"><span>¿Qué hace falta? *</span><input class="entrada" id="nTitulo" maxlength="150" placeholder="Ej.: El grifo del baño gotea" value="' + esc(v.titulo) + '"></label>' +
@@ -1171,11 +1277,17 @@
       '<label class="campo"><span>Prioridad</span></label><div class="segmento tres prioridad" id="nPrio" style="margin:-6px 0 12px">' +
       PRIORIDADES.map(function (p) { return '<button type="button" data-p="' + p + '" class="p-' + p.toLowerCase() + (v.prioridad === p ? ' activo' : '') + '">' + p + '</button>'; }).join('') + '</div>' +
       '<label class="urg' + (v.urgente ? ' on' : '') + '" id="nUrgL"><input type="checkbox" id="nUrg"' + (v.urgente ? ' checked' : '') + '> Es urgente</label>' +
-      (t ? '<label class="campo"><span>Estado</span></label><div class="segmento cuatro" id="nEstado" style="margin:-6px 0 12px">' +
+      (t ? '<label class="campo"><span>Estado</span></label><div class="segmento tres" id="nEstado" style="margin:-6px 0 12px">' +
         ESTADOS.map(function (e) { return '<button type="button" data-e="' + e + '" class="' + (v.estado === e ? 'activo' : '') + '">' + e + '</button>'; }).join('') + '</div>' : '') +
       '<div class="dos"><label class="campo"><span>Responsable</span><select class="entrada" id="nResp"><option value="">Sin asignar</option>' +
       resp.map(function (n) { return '<option' + (n === v.responsable ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select></label>' +
       '<label class="campo"><span>Fecha límite</span><input class="entrada" id="nLimite" type="date" value="' + esc(v.limite) + '"></label></div>' +
+      '<div class="campo"><span>Repetir cada</span><div class="fila-rep">' +
+      '<input class="entrada rep-num" id="nRepCada" type="number" min="1" max="999" inputmode="numeric" placeholder="—" value="' + (v.repetirUnidad && v.repetirCada ? esc(v.repetirCada) : '') + '">' +
+      '<select class="entrada" id="nRepUnidad"><option value="">No se repite</option>' +
+      UNIDADES_REP.map(function (u) { return '<option value="' + u + '"' + (v.repetirUnidad === u ? ' selected' : '') + '>' + u + '</option>'; }).join('') +
+      '</select></div>' +
+      '<p class="ayuda-rep" id="nRepAyuda"' + (ayIni ? '' : ' hidden') + '>' + esc(ayIni) + '</p></div>' +
       '<label class="campo"><span>Descripción</span><textarea class="entrada" id="nDesc" maxlength="2000" placeholder="Detalles, medidas, material necesario…">' + esc(v.descripcion) + '</textarea></label>' +
       (t ? '<label class="campo"><span>Notas</span><textarea class="entrada" id="nNotas" maxlength="2000" placeholder="Ej.: Llamado al fontanero el lunes">' + esc(v.notas) + '</textarea></label>' : '') +
       '<p class="error-txt" id="nError"></p></div>' +
@@ -1183,6 +1295,24 @@
       '<div class="pie-form"><button class="btn borde" id="nCancelar">Cancelar</button><button class="btn" id="nGuardar">' + (t ? 'Guardar cambios' : 'Apuntar') + '</button></div>';
     enlazarVolver();
     if (!t) pintarFotosFormNueva();
+    function actualizarAyudaNueva() {
+      var lim = $('#nLimite') ? $('#nLimite').value : '';
+      var u = $('#nRepUnidad') ? $('#nRepUnidad').value : '';
+      var c = Math.floor(Number(($('#nRepCada') && $('#nRepCada').value) || 0));
+      var ay = (u && c >= 1) ? textoAyudaRepeticion(lim, c, u) : '';
+      if ($('#nRepAyuda')) { $('#nRepAyuda').textContent = ay; $('#nRepAyuda').hidden = !ay; }
+    }
+    if ($('#nRepUnidad')) $('#nRepUnidad').onchange = function () {
+      if (!this.value) { if ($('#nRepCada')) $('#nRepCada').value = ''; }
+      else if ($('#nRepCada') && !(Number($('#nRepCada').value) >= 1)) $('#nRepCada').value = '1';
+      actualizarAyudaNueva();
+    };
+    if ($('#nRepCada')) $('#nRepCada').oninput = function () {
+      var n = Math.floor(Number(this.value) || 0);
+      if (n >= 1 && $('#nRepUnidad') && !$('#nRepUnidad').value) $('#nRepUnidad').value = 'meses';
+      actualizarAyudaNueva();
+    };
+    if ($('#nLimite')) $('#nLimite').onchange = actualizarAyudaNueva;
     $('#nPrio').onclick = function (e) { var b = e.target.closest('button'); if (!b) return; v.prioridad = b.dataset.p; $$('button', this).forEach(function (x) { x.classList.toggle('activo', x === b); }); };
     $('#nUrg').onchange = function () { v.urgente = this.checked; $('#nUrgL').classList.toggle('on', this.checked); };
     if ($('#nEstado')) $('#nEstado').onclick = function (e) { var b = e.target.closest('button'); if (!b) return; v.estado = b.dataset.e; $$('button', this).forEach(function (x) { x.classList.toggle('activo', x === b); }); };
@@ -1193,6 +1323,10 @@
       var respAntes = t ? (t.responsable || '') : '';
       v.espacioId = $('#nEsp').value; v.categoriaId = $('#nCat').value; v.lugar = $('#nLugar').value.trim();
       v.responsable = $('#nResp').value; v.limite = $('#nLimite').value; v.descripcion = $('#nDesc').value.trim();
+      var uRep = $('#nRepUnidad') ? $('#nRepUnidad').value : '';
+      var cRep = Math.floor(Number(($('#nRepCada') && $('#nRepCada').value) || 0));
+      v.repetirUnidad = uRep || '';
+      v.repetirCada = uRep ? (cRep >= 1 ? cRep : 1) : 0;
       if ($('#nNotas')) v.notas = $('#nNotas').value.trim();
       var pedirWa = !!(v.responsable && v.responsable !== S.quien && v.responsable !== respAntes);
       var fotosAsig = (!t && S.nuevasFotos && S.nuevasFotos.length) ? S.nuevasFotos.slice() : [];
@@ -1462,7 +1596,7 @@
     { id: 'importancia', nombre: 'Importancia', sub: 'Urgentes primero, después Alta, Media y Baja' },
     { id: 'responsable', nombre: 'Responsable', sub: 'Agrupadas por persona asignada' },
     { id: 'categoria',   nombre: 'Categoría',   sub: 'Fontanería, Electricidad, Pintura…' },
-    { id: 'estado',      nombre: 'Estado',      sub: 'Pendiente, En curso, Esperando…' },
+    { id: 'estado',      nombre: 'Estado',      sub: 'Pendiente, En curso, Hecha' },
     { id: 'espacio',     nombre: 'Espacio',     sub: 'Agrupadas por estancia de la casa' }
   ];
   var INCLUIR_PDF = [
@@ -1624,7 +1758,6 @@
   function colorEstadoPdf(e) {
     if (e === 'Hecha') return [31, 122, 69];    // verde (#1F7A45)
     if (e === 'En curso') return [11, 110, 138];// azul (#0B6E8A)
-    if (e === 'Esperando') return [185, 119, 14];
     return [83, 74, 69];
   }
   function generarPdfTareas(criterio, incluir, lineasNotas) {

@@ -135,6 +135,8 @@ details.grupo-lista > summary { list-style: none; display: flex; align-items: ce
 details.grupo-lista > summary::-webkit-details-marker { display: none; }
 details.grupo-lista > summary span { flex: 1; min-width: 0; }
 details.grupo-lista > summary small { background: var(--pri-suave); color: var(--pri); border-radius: 999px; padding: 2px 9px; font-size: 12.5px; font-weight: 700; }
+details.grupo-lista.vencidas > summary { color: var(--tel); }
+details.grupo-lista.vencidas > summary small { background: var(--tel-suave); color: var(--tel); }
 details.grupo-lista.urgente > summary { color: var(--tel); }
 details.grupo-lista.urgente > summary small { background: var(--tel-suave); color: var(--tel); }
 details.grupo-lista.alta > summary { color: var(--pri); }
@@ -177,6 +179,7 @@ details.grupo-lista[open] > summary { border-bottom: 1px solid var(--linea); }
 .etiqueta.nueva { background: var(--mor); color: #fff; font-weight: 700; }
 .etiqueta.fecha { background: var(--pas-suave); color: #534A45; }
 .etiqueta.vencida { background: var(--tel-suave); color: var(--tel); font-weight: 700; }
+.etiqueta.rep { background: #EFEAE4; color: var(--texto-2); }
 .etiqueta.cat { background: #ECE7E2; color: #6B625C; font-weight: 600; font-size: 10.5px; }
 
 /* ---------- Detalle ---------- */
@@ -207,6 +210,11 @@ details.grupo-lista[open] > summary { border-bottom: 1px solid var(--linea); }
 .prio-inline .urg-chip { display: inline-flex; align-items: center; gap: 6px; border: 1.5px solid #C9BDB4; border-radius: 10px; padding: 8px 10px; background: #fff; font-size: 13.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .prio-inline .urg-chip input { width: 18px; height: 18px; accent-color: var(--tel); margin: 0; }
 .prio-inline .urg-chip.on { border-color: var(--tel); background: var(--tel-suave); color: var(--tel); }
+.rep-inline { padding: 8px 0; border-bottom: 1px solid var(--linea); }
+.fila-rep { display: flex; gap: 8px; align-items: center; margin-top: 5px; }
+.fila-rep .rep-num { flex: 0 0 84px; width: 84px; text-align: center; }
+.fila-rep select { flex: 1; }
+.ayuda-rep { font-size: 13px; color: var(--texto-2); margin: 6px 0 0; }
 .bloque-ed { margin-top: 10px; padding: 6px 8px; margin-left: -8px; margin-right: -8px; border-radius: 10px; cursor: pointer; border: 1.5px solid transparent; }
 .bloque-ed:hover { background: #FAF7F4; border-color: var(--linea); }
 .bloque-ed h3 { margin: 0 0 3px; display: flex; align-items: center; justify-content: space-between; }

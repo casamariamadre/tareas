@@ -1,5 +1,5 @@
 /**
- * Tareas y mantenimiento – Puente entre la app y Google Sheets (v1.5.0)
+ * Tareas y mantenimiento – Puente entre la app y Google Sheets (v1.5.1)
  * -----------------------------------------------------------------------
  * 1. En Apps Script ▸ ⚙️ Configuración del proyecto ▸ Propiedades del script, añade:
  *      PIN     → el PIN común de la casa (obligatorio; sin él la app no deja entrar)
@@ -16,10 +16,11 @@
 var PIN = '';              // Dejar vacío aquí; configurar en Propiedades del script (clave PIN).
 var HOJA_ID = '';          // Dejar vacío aquí; configurar en Propiedades del script (clave HOJA_ID).
 var ZONA = 'Europe/Madrid';
-var VERSION = '1.5.0';
+var VERSION = '1.5.1';
 
-var ESTADOS = ['Pendiente', 'En curso', 'Esperando', 'Hecha'];
+var ESTADOS = ['Pendiente', 'En curso', 'Hecha'];
 var PRIORIDADES = ['Alta', 'Media', 'Baja'];
+var UNIDADES_REP = ['días', 'semanas', 'meses', 'años'];
 
 // Bloqueo frente a intentos repetidos con el PIN (15 minutos = 900 s)
 var PIN_MAX_NOMBRE = 5;
@@ -32,7 +33,8 @@ var HOJAS = {
   'Tareas': ['ID', 'Título', 'Descripción', 'Categoría ID', 'Categoría', 'Espacio ID', 'Espacio', 'Lugar exacto',
              'Prioridad', 'Urgente', 'Estado', 'Responsable', 'Fecha límite', 'Notas',
              'Creado por', 'Creado el', 'Modificado por', 'Modificado el', 'Hecha el', 'Aviso',
-             'Aviso fecha', 'Aviso por', 'Aviso para', 'Versión'],
+             'Aviso fecha', 'Aviso por', 'Aviso para', 'Versión',
+             'Repetir cada', 'Repetir unidad', 'Siguiente ID'],
   'Espacios': ['ID', 'Nombre', 'Código', 'Zona', 'Activo', 'Orden'],
   'Categorías': ['ID', 'Nombre', 'Activo', 'Orden'],
   'Responsables': ['ID', 'Nombre', 'Activo', 'Orden'],
@@ -174,11 +176,40 @@ function configurar() {
   }
   var h1 = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1');
   if (h1 && ss.getSheets().length > 1 && h1.getLastRow() === 0) ss.deleteSheet(h1);
+
+  // Migración v1.5.1: pasar tareas en «Esperando» a «En curso» y anotarlo en su seguimiento
+  var migradasEsp = migrarEstadoEsperando_();
+
   var c = prepararCarpetas_();
   limpiarCacheMemoria_();
-  Logger.log('Listo: pestañas revisadas. Carpeta de fotos: ' + c.raiz.getUrl() +
+  Logger.log('Listo: pestañas revisadas' + (migradasEsp ? ' (' + migradasEsp + ' tarea(s) pasadas de Esperando a En curso)' : '') +
+    '. Carpeta de fotos: ' + c.raiz.getUrl() +
     (c.compartida ? '' : '  ⚠️ No se pudo compartir con enlace (lo impide la organización): la app mostrará las fotos a través del script, algo más despacio.'));
   return 'ok';
+}
+
+function migrarEstadoEsperando_() {
+  if (!hojaOpt_('Tareas')) return 0;
+  var m = matriz_('Tareas');
+  if (m.length < 2) return 0;
+  var cab = m[0].map(String);
+  var cId = cab.indexOf('ID'), cEst = cab.indexOf('Estado');
+  if (cId < 0 || cEst < 0) return 0;
+  var ahora = ahora_(), n = 0;
+  for (var i = 1; i < m.length; i++) {
+    if (m[i][cId] && String(m[i][cEst]) === 'Esperando') {
+      var filaObj = leerFila_('Tareas', i + 1);
+      var nuevaVer = (Number(filaObj['Versión']) || 1) + 1;
+      escribirFila_('Tareas', i + 1, {
+        'Estado': 'En curso',
+        'Modificado el': ahora,
+        'Versión': String(nuevaVer)
+      });
+      anotar_(String(m[i][cId]), 'Sistema', 'estado', 'Estado: Esperando → En curso (se quitó el estado Esperando)');
+      n++;
+    }
+  }
+  return n;
 }
 
 // =====================================================================
@@ -299,18 +330,72 @@ function conBloqueo_(fn) {
 // =====================================================================
 // LECTURA (con recorte de Hechas a los últimos 6 meses)
 // =====================================================================
+function normalizarEstado_(e) {
+  var s = String(e || '').trim();
+  if (s === 'Esperando') return 'En curso';
+  return ESTADOS.indexOf(s) >= 0 ? s : null;
+}
+
+function normalizarUnidadRep_(u) {
+  var s = String(u || '').trim().toLowerCase();
+  if (s === 'día' || s === 'dia' || s === 'días' || s === 'dias') return 'días';
+  if (s === 'semana' || s === 'semanas') return 'semanas';
+  if (s === 'mes' || s === 'meses') return 'meses';
+  if (s === 'año' || s === 'ano' || s === 'años' || s === 'anos') return 'años';
+  return '';
+}
+
+function normalizarRepeticion_(cadaRaw, unidadRaw) {
+  var u = normalizarUnidadRep_(unidadRaw);
+  var n = Math.floor(Number(cadaRaw) || 0);
+  if (!u || n < 1) return { cada: 0, unidad: '' };
+  if (n > 999) n = 999;
+  return { cada: n, unidad: u };
+}
+
+function sumarPeriodo_(isoBase, cada, unidad) {
+  var p = String(isoBase || '').split('-');
+  var y = +p[0], m = +p[1] - 1, dia = +p[2];
+  var n = Math.max(1, Math.floor(Number(cada) || 1));
+  function fmt(d) {
+    var yy = String(d.getFullYear());
+    var mm = ('0' + (d.getMonth() + 1)).slice(-2);
+    var dd = ('0' + d.getDate()).slice(-2);
+    return yy + '-' + mm + '-' + dd;
+  }
+  if (unidad === 'días') return fmt(new Date(y, m, dia + n));
+  if (unidad === 'semanas') return fmt(new Date(y, m, dia + n * 7));
+  var totalMeses = (y * 12 + m) + (unidad === 'años' ? n * 12 : n);
+  var ny = Math.floor(totalMeses / 12), nm = totalMeses % 12;
+  var maxDia = new Date(ny, nm + 1, 0).getDate();
+  return fmt(new Date(ny, nm, Math.min(dia, maxDia)));
+}
+
+function textoReglaRep_(cada, unidad) {
+  var r = normalizarRepeticion_(cada, unidad);
+  if (!r.unidad) return '';
+  if (r.cada === 1) {
+    return 'cada ' + ({ 'días': 'día', 'semanas': 'semana', 'meses': 'mes', 'años': 'año' }[r.unidad] || r.unidad);
+  }
+  return 'cada ' + r.cada + ' ' + r.unidad;
+}
+
 function mapearTarea_(t) {
+  var rep = normalizarRepeticion_(t['Repetir cada'], t['Repetir unidad']);
+  var estRaw = String(t['Estado'] || 'Pendiente');
   return {
     id: String(t['ID']), titulo: t['Título'], descripcion: t['Descripción'],
     categoriaId: String(t['Categoría ID'] || ''), categoria: t['Categoría'],
     espacioId: String(t['Espacio ID'] || ''), espacio: t['Espacio'], lugar: t['Lugar exacto'],
-    prioridad: t['Prioridad'] || 'Media', urgente: t['Urgente'] === 'Sí', estado: t['Estado'] || 'Pendiente',
+    prioridad: t['Prioridad'] || 'Media', urgente: t['Urgente'] === 'Sí',
+    estado: estRaw === 'Esperando' ? 'En curso' : estRaw,
     responsable: t['Responsable'], limite: fecha_(t['Fecha límite']), notas: t['Notas'],
     creadoPor: t['Creado por'], creadoEl: marca_(t['Creado el']),
     modificadoPor: t['Modificado por'], modificadoEl: marca_(t['Modificado el']), hechaEl: marca_(t['Hecha el']),
     aviso: String(t['Aviso'] || ''),
     avisoFecha: marca_(t['Aviso fecha']), avisoPor: String(t['Aviso por'] || ''), avisoPara: String(t['Aviso para'] || ''),
-    version: Number(t['Versión']) || 1
+    version: Number(t['Versión']) || 1,
+    repetirCada: rep.cada, repetirUnidad: rep.unidad, siguienteId: String(t['Siguiente ID'] || '')
   };
 }
 
@@ -367,7 +452,7 @@ var NOMBRE_CAMPO_ = {
   titulo: 'el título', descripcion: 'la descripción', categoriaId: 'la categoría',
   espacioId: 'el espacio', lugar: 'el lugar exacto', prioridad: 'la prioridad',
   urgente: 'la urgencia', estado: 'el estado', responsable: 'el responsable',
-  limite: 'la fecha límite', notas: 'las notas'
+  limite: 'la fecha límite', notas: 'las notas', repetir: 'la repetición'
 };
 
 function unirY_(arr) {
@@ -382,7 +467,7 @@ function legibleFechaCorta_(iso) {
 }
 
 function frasesCambioTarea_(antes, despues, campos) {
-  var f = [];
+  var f = [], yaRep = false;
   (campos || []).forEach(function (k) {
     if (k === 'urgente') f.push(despues['Urgente'] === 'Sí' ? 'la marcó como urgente' : 'le quitó la marca de urgente');
     else if (k === 'estado') f.push('cambió el estado a ' + (despues['Estado'] || 'Pendiente'));
@@ -391,6 +476,13 @@ function frasesCambioTarea_(antes, despues, campos) {
     else if (k === 'limite') {
       var lim = fecha_(despues['Fecha límite']);
       f.push(lim ? 'puso fecha límite ' + legibleFechaCorta_(lim) : 'quitó la fecha límite');
+    }
+    else if (k === 'repetir') {
+      if (!yaRep) {
+        yaRep = true;
+        var tr = textoReglaRep_(despues['Repetir cada'], despues['Repetir unidad']);
+        f.push(tr ? 'puso repetición ' + tr : 'quitó la repetición');
+      }
     }
     else if (NOMBRE_CAMPO_[k]) f.push('cambió ' + NOMBRE_CAMPO_[k]);
   });
@@ -417,6 +509,11 @@ function camposDistintosBase_(base, actualMap) {
     if (base[k] !== undefined && String(base[k] || '').trim() !== String(actualMap[k] || '').trim()) dif.push(k);
   });
   if (base.urgente !== undefined && !!base.urgente !== !!actualMap.urgente) dif.push('urgente');
+  if ((base.repetirCada !== undefined || base.repetirUnidad !== undefined) &&
+      ((Number(base.repetirCada) || 0) !== (Number(actualMap.repetirCada) || 0) ||
+       String(base.repetirUnidad || '') !== String(actualMap.repetirUnidad || ''))) {
+    dif.push('repetir');
+  }
   return dif;
 }
 
@@ -501,7 +598,8 @@ function guardarTarea_(d, quien) {
     }
     if (tiene('urgente')) { o['Urgente'] = c.urgente ? 'Sí' : 'No'; misCampos.push('urgente'); }
     if (tiene('estado')) {
-      o['Estado'] = ESTADOS.indexOf(c.estado) >= 0 ? c.estado : 'Pendiente';
+      var estNorm = normalizarEstado_(c.estado);
+      o['Estado'] = estNorm || 'Pendiente';
       misCampos.push('estado');
     }
     if (tiene('responsable')) { o['Responsable'] = texto_(c.responsable, 60); misCampos.push('responsable'); }
@@ -511,8 +609,17 @@ function guardarTarea_(d, quien) {
       o['Fecha límite'] = lim; misCampos.push('limite');
     }
     if (tiene('notas')) { o['Notas'] = texto_(c.notas, 2000); misCampos.push('notas'); }
+    if (tiene('repetirCada') || tiene('repetirUnidad')) {
+      var rawCada = tiene('repetirCada') ? c.repetirCada : antes['Repetir cada'];
+      var rawUni = tiene('repetirUnidad') ? c.repetirUnidad : antes['Repetir unidad'];
+      var repEd = normalizarRepeticion_(rawCada, rawUni);
+      o['Repetir cada'] = repEd.cada ? String(repEd.cada) : '';
+      o['Repetir unidad'] = repEd.unidad;
+      misCampos.push('repetir');
+    }
 
-    var estadoFinal = tiene('estado') ? o['Estado'] : String(antes['Estado'] || 'Pendiente');
+    var estadoAntes = normalizarEstado_(antes['Estado']) || 'Pendiente';
+    var estadoFinal = tiene('estado') ? o['Estado'] : estadoAntes;
     var respFinal = tiene('responsable') ? o['Responsable'] : String(antes['Responsable'] || '');
     if (tiene('estado')) {
       o['Hecha el'] = estadoFinal === 'Hecha' ? (antes['Hecha el'] || ahora) : '';
@@ -537,9 +644,13 @@ function guardarTarea_(d, quien) {
 
     var cambios = cambiosTarea_(antes, despues);
     if (cambios.length) anotar_(id, quien, 'cambio', cambios.join('\n'));
-    if ((String(antes['Estado']) === 'Hecha') !== (estadoFinal === 'Hecha')) recalcularArchivo_(fotosDeTarea_(id));
+    var sig = null;
+    if (estadoAntes !== 'Hecha' && estadoFinal === 'Hecha') {
+      sig = crearSiguienteSiRepite_(fila, quien, ahora);
+    }
+    if ((estadoAntes === 'Hecha') !== (estadoFinal === 'Hecha')) recalcularArchivo_(fotosDeTarea_(id));
     registrar_(quien, 'Modificar tarea', id, despues['Título']);
-    return { ok: true, datos: { id: id, version: nuevaVer, conflicto: conflicto || null } };
+    return { ok: true, datos: { id: id, version: nuevaVer, conflicto: conflicto || null, siguiente: sig } };
   }
 
   // Alta de una tarea nueva
@@ -547,9 +658,10 @@ function guardarTarea_(d, quien) {
   var titulo = texto_(t.titulo, 150);
   if (!titulo) throw new Error('Falta el título.');
   var prioridad = PRIORIDADES.indexOf(t.prioridad) >= 0 ? t.prioridad : 'Media';
-  var estado = ESTADOS.indexOf(t.estado) >= 0 ? t.estado : 'Pendiente';
+  var estado = normalizarEstado_(t.estado) || 'Pendiente';
   var limite = texto_(t.limite, 10);
   if (limite && !/^\d{4}-\d{2}-\d{2}$/.test(limite)) throw new Error('Fecha límite no válida.');
+  var repN = normalizarRepeticion_(t.repetirCada, t.repetirUnidad);
   var catN = buscarElemento_('categorias', t.categoriaId);
   var espN = buscarElemento_('espacios', t.espacioId);
   var nuevoId = nuevoId_();
@@ -562,21 +674,77 @@ function guardarTarea_(d, quien) {
     'Creado por': quien, 'Creado el': ahora, 'Modificado por': quien, 'Modificado el': ahora,
     'Hecha el': estado === 'Hecha' ? ahora : '',
     'Aviso': (t.responsable && texto_(t.responsable, 60) !== quien && estado !== 'Hecha') ? quien : '',
-    'Versión': '1'
+    'Versión': '1',
+    'Repetir cada': repN.cada ? String(repN.cada) : '',
+    'Repetir unidad': repN.unidad,
+    'Siguiente ID': ''
   };
+  var txtRepN = textoReglaRep_(repN.cada, repN.unidad);
   anadirFila_('Tareas', filaNueva);
-  anotar_(nuevoId, quien, 'alta', 'Tarea apuntada' + (filaNueva['Responsable'] ? ' · Responsable: ' + filaNueva['Responsable'] : ''));
+  anotar_(nuevoId, quien, 'alta', 'Tarea apuntada' +
+    (filaNueva['Responsable'] ? ' · Responsable: ' + filaNueva['Responsable'] : '') +
+    (txtRepN ? ' · Repetir ' + txtRepN : ''));
   registrar_(quien, 'Nueva tarea', nuevoId, titulo);
   return { ok: true, datos: { id: nuevoId, version: 1 } };
 }
 
-function cambiarEstado_(id, estado, quien, d) {
-  if (ESTADOS.indexOf(estado) < 0) throw new Error('Estado no válido.');
+function crearSiguienteSiRepite_(filaOrigen, quien, ahora) {
+  var t = leerFila_('Tareas', filaOrigen);
+  if (String(t['Estado']) !== 'Hecha') return null;
+  if (String(t['Siguiente ID'] || '').trim()) return null; // ya se creó antes; al reabrir y volver a cerrar no se duplica
+  var rep = normalizarRepeticion_(t['Repetir cada'], t['Repetir unidad']);
+  if (!rep.unidad || !rep.cada) return null;
+
+  var baseIso = fecha_(t['Fecha límite']) || ahora.slice(0, 10);
+  var nuevaLimite = sumarPeriodo_(baseIso, rep.cada, rep.unidad);
+  var sigId = nuevoId_();
+  var resp = String(t['Responsable'] || '');
+
+  escribirFila_('Tareas', filaOrigen, { 'Siguiente ID': sigId });
+
+  var filaSig = {
+    'ID': sigId,
+    'Título': String(t['Título'] || ''),
+    'Descripción': String(t['Descripción'] || ''),
+    'Categoría ID': String(t['Categoría ID'] || ''),
+    'Categoría': String(t['Categoría'] || ''),
+    'Espacio ID': String(t['Espacio ID'] || ''),
+    'Espacio': String(t['Espacio'] || ''),
+    'Lugar exacto': String(t['Lugar exacto'] || ''),
+    'Prioridad': String(t['Prioridad'] || 'Media'),
+    'Urgente': t['Urgente'] === 'Sí' ? 'Sí' : 'No',
+    'Estado': 'Pendiente',
+    'Responsable': resp,
+    'Fecha límite': nuevaLimite,
+    'Notas': '',
+    'Creado por': quien,
+    'Creado el': ahora,
+    'Modificado por': quien,
+    'Modificado el': ahora,
+    'Hecha el': '',
+    'Aviso': (resp && resp !== quien) ? quien : '',
+    'Versión': '1',
+    'Repetir cada': String(rep.cada),
+    'Repetir unidad': rep.unidad,
+    'Siguiente ID': ''
+  };
+  anadirFila_('Tareas', filaSig);
+
+  var txtSeg = 'Siguiente revisión creada: ' + legibleFechaCorta_(nuevaLimite);
+  anotar_(String(t['ID']), quien, 'cambio', txtSeg);
+  anotar_(sigId, quien, 'alta', txtSeg);
+  registrar_(quien, 'Siguiente revisión', sigId, t['Título'] + ' (' + nuevaLimite + ')');
+  return { id: sigId, limite: nuevaLimite };
+}
+
+function cambiarEstado_(id, estadoRaw, quien, d) {
+  var estado = normalizarEstado_(estadoRaw);
+  if (!estado) throw new Error('Estado no válido.');
   var fila = buscarFila_('Tareas', 'ID', id);
   if (!fila) throw new Error('Esa tarea ya no existe.');
   var antes = leerFila_('Tareas', fila);
   var ahora = ahora_();
-  var previo = String(antes['Estado'] || 'Pendiente');
+  var previo = normalizarEstado_(antes['Estado']) || 'Pendiente';
   var verEnviada = (d && d.version != null) ? d.version : 0;
   var conflicto = detectarConflicto_(id, verEnviada, (d && d.base) || null, antes, ['estado']);
   var nuevaVer = (Number(antes['Versión']) || 1) + 1;
@@ -589,12 +757,16 @@ function cambiarEstado_(id, estado, quien, d) {
   escribirFila_('Tareas', fila, u);
   var despues = leerFila_('Tareas', fila);
   guardarHistorialVersion_(id, nuevaVer, quien, ahora, ['estado'], frasesCambioTarea_(antes, despues, ['estado']));
+  var sig = null;
   if (previo !== estado) {
     anotar_(id, quien, 'estado', 'Estado: ' + previo + ' → ' + estado);
+    if (previo !== 'Hecha' && estado === 'Hecha') {
+      sig = crearSiguienteSiRepite_(fila, quien, ahora);
+    }
     if ((previo === 'Hecha') !== (estado === 'Hecha')) recalcularArchivo_(fotosDeTarea_(id));
   }
   registrar_(quien, 'Estado: ' + estado, id, antes['Título']);
-  return { ok: true, datos: { id: id, version: nuevaVer, conflicto: conflicto || null } };
+  return { ok: true, datos: { id: id, version: nuevaVer, conflicto: conflicto || null, siguiente: sig } };
 }
 
 function vistoTarea_(id, quien) {
@@ -968,10 +1140,15 @@ function anotar_(tareaId, quien, tipo, texto, fotos) {
 /** Cambios que se anotan solos al editar una tarea. */
 function cambiosTarea_(a, o) {
   var c = [], v = function (x) { return String(x == null ? '' : x); };
-  if (v(a['Estado'] || 'Pendiente') !== v(o['Estado'] || 'Pendiente')) c.push('Estado: ' + v(a['Estado'] || 'Pendiente') + ' → ' + v(o['Estado'] || 'Pendiente'));
+  var estA = normalizarEstado_(a['Estado']) || 'Pendiente';
+  var estO = normalizarEstado_(o['Estado']) || 'Pendiente';
+  if (estA !== estO) c.push('Estado: ' + estA + ' → ' + estO);
   if (v(a['Prioridad'] || 'Media') !== v(o['Prioridad'] || 'Media')) c.push('Prioridad: ' + v(a['Prioridad'] || 'Media') + ' → ' + v(o['Prioridad'] || 'Media'));
   if ((a['Urgente'] === 'Sí') !== (o['Urgente'] === 'Sí')) c.push(o['Urgente'] === 'Sí' ? 'Marcada como urgente' : 'Ya no es urgente');
   if (v(a['Responsable']) !== v(o['Responsable'])) c.push('Responsable: ' + (v(a['Responsable']) || 'sin asignar') + ' → ' + (v(o['Responsable']) || 'sin asignar'));
+  var repA = textoReglaRep_(a['Repetir cada'], a['Repetir unidad']);
+  var repO = textoReglaRep_(o['Repetir cada'], o['Repetir unidad']);
+  if (repA !== repO) c.push(repO ? 'Repetir ' + repO : 'Ya no se repite');
   return c;
 }
 
