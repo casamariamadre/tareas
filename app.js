@@ -3,7 +3,7 @@
   'use strict';
   var C = window.CONFIG || {};
   var DEMO = !C.API_URL;
-  var VERSION = '1.5.1.2';
+  var VERSION = '1.5.1.3';
   var S = { pin: null, quien: null, datos: null, sinConexion: false,
             f: { estado: 'abiertas', cat: '', esp: '', resp: '', agrupar: 'importancia', texto: '', soloUrg: false, soloVenc: false },
             gruposLista: {}, detEdit: null, textoHechas: '', hechasAntiguas: null,
@@ -1636,6 +1636,26 @@
       img.src = 'icons/logo-casa-maria-madre.png';
     });
   }
+  // Selección múltiple por responsable al imprimir (D31, v1.5.1.3)
+  var SIN_RESP = '__sin__';
+  function claveRespPdf(t) { return t.responsable ? t.responsable : SIN_RESP; }
+  function nombreRespPdf(k) { return k === SIN_RESP ? 'Sin asignar' : k; }
+  function opcionesRespPdf() {
+    var claves = [], visto = {};
+    function add(k) { if (!visto[k]) { visto[k] = 1; claves.push(k); } }
+    lista('responsables').forEach(function (r) { if (r.activo && r.nombre) add(r.nombre); });
+    tareas().forEach(function (t) { if (t.responsable) add(t.responsable); }); // nombres antiguos que aún tienen tareas
+    add(SIN_RESP);
+    return claves;
+  }
+  function baseSeleccionPdf(incluir) {
+    return incluir === 'todas' ? tareas().slice()
+      : incluir === 'actual' ? tareasVisiblesLista()
+      : tareas().filter(function (t) { return t.estado !== 'Hecha'; });
+  }
+  function slugNombrePdf(n) {
+    return String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '') || 'x';
+  }
   function modalImprimir() {
     var pref = lsGet('pdfOpciones') || {};
     var critActual = S.f && S.f.agrupar;
@@ -1644,6 +1664,33 @@
     var inc = INCLUIR_PDF.some(function (i) { return i.id === pref.incluir; }) ? pref.incluir : 'pendientes';
     var conNotas = !!pref.notas;
     var numLineas = [1, 2, 3].indexOf(Number(pref.lineas)) >= 0 ? Number(pref.lineas) : 2;
+    var respClaves = opcionesRespPdf();
+    var respFuera = Array.isArray(pref.respFuera) ? pref.respFuera : []; // se guardan las desmarcadas: quien sea nuevo sale marcado
+    var hojaPorResp = pref.hojaPorResp !== false;
+    var htmlResp = '<label class="campo"><span>Responsables</span></label>' +
+      '<div class="resp-pdf-box" id="pdfRespBox">' +
+      '<div class="resp-pdf-acc"><button type="button" class="btn borde" data-resptodos="1">Todos</button><button type="button" class="btn borde" data-resptodos="0">Ninguno</button></div>' +
+      '<div class="resp-pdf-lista">' + respClaves.map(function (k) {
+        return '<label class="check resp-pdf-it"><input type="checkbox" data-resp="' + esc(k) + '"' + (respFuera.indexOf(k) >= 0 ? '' : ' checked') + '>' +
+          '<span>' + esc(nombreRespPdf(k)) + '</span><small data-cuenta="' + esc(k) + '"></small></label>';
+      }).join('') + '</div>' +
+      '<label class="check resp-pdf-hoja" id="pdfHojaWrap"><input type="checkbox" id="pdfHoja"' + (hojaPorResp ? ' checked' : '') + '> Una hoja por responsable</label>' +
+      '</div>';
+    function marcadosResp() {
+      return $$('#pdfRespBox input[data-resp]').filter(function (x) { return x.checked; }).map(function (x) { return x.dataset.resp; });
+    }
+    function actualizarResp() {
+      var base = baseSeleccionPdf(inc), cuenta = {};
+      base.forEach(function (t) { var k = claveRespPdf(t); cuenta[k] = (cuenta[k] || 0) + 1; });
+      $$('#pdfRespBox [data-cuenta]').forEach(function (el) { el.textContent = cuenta[el.dataset.cuenta] || 0; });
+      var marc = marcadosResp();
+      var n = base.filter(function (t) { return marc.indexOf(claveRespPdf(t)) >= 0; }).length;
+      var conTareas = marc.filter(function (k) { return cuenta[k]; }).length;
+      $('#pdfHojaWrap').hidden = conTareas < 2;
+      var bc = $('#pdfCrear');
+      bc.disabled = n === 0;
+      bc.textContent = 'Crear PDF (' + n + (n === 1 ? ' tarea)' : ' tareas)');
+    }
     var htmlRadio = function (grupo, items, sel) {
       return '<div class="opciones-pdf" data-grupo="' + grupo + '">' + items.map(function (it) {
         var on = it.id === sel;
@@ -1654,12 +1701,13 @@
     modal('<h2>Imprimir lista de tareas</h2>' +
       '<label class="campo"><span>Organizar por</span></label>' + htmlRadio('criterio', CRITERIOS_PDF, crit) +
       '<label class="campo"><span>Qué incluir</span></label>' + htmlRadio('incluir', INCLUIR_PDF, inc) +
+      htmlResp +
       '<div class="notas-pdf-box"><label class="check"><input type="checkbox" id="pdfNotas"' + (conNotas ? ' checked' : '') + '> Espacio para notas a mano</label>' +
       '<div class="notas-pdf-lineas" id="pdfNotasLineasWrap"' + (conNotas ? '' : ' hidden') + '><span>Líneas por tarea</span>' +
       '<div class="segmento tres" id="pdfNotasLineas">' + [1, 2, 3].map(function (n) {
         return '<button type="button" data-lin="' + n + '" class="' + (numLineas === n ? 'activo' : '') + '">' + n + (n === 1 ? ' línea' : ' líneas') + '</button>';
       }).join('') + '</div></div></div>' +
-      '<div class="fila-btns"><button class="btn borde" data-r="0">Cancelar</button><button class="btn" data-r="1">Crear PDF</button></div>',
+      '<div class="fila-btns"><button class="btn borde" data-r="0">Cancelar</button><button class="btn" data-r="1" id="pdfCrear">Crear PDF</button></div>',
       function (ev, cerrar) {
         var r = ev.target.closest('.opcion-radio');
         if (r) {
@@ -1667,6 +1715,14 @@
           $$('.opcion-radio', g).forEach(function (x) { x.classList.toggle('activo', x === r); });
           var inp = $('input', r);
           if (inp) { inp.checked = true; if (g.dataset.grupo === 'criterio') crit = inp.value; else inc = inp.value; }
+          actualizarResp();
+        }
+        var bt = ev.target.closest('[data-resptodos]');
+        if (bt) {
+          var on = bt.dataset.resptodos === '1';
+          $$('#pdfRespBox input[data-resp]').forEach(function (x) { x.checked = on; });
+          actualizarResp();
+          return;
         }
         var bl = ev.target.closest('[data-lin]');
         if (bl) {
@@ -1676,10 +1732,18 @@
         }
         var b = ev.target.closest('[data-r]'); if (!b) return;
         if (b.dataset.r === '0') return cerrar();
-        lsSet('pdfOpciones', { criterio: crit, incluir: inc, notas: conNotas, lineas: numLineas });
+        if (b.disabled) return;
+        var marc = marcadosResp();
+        hojaPorResp = $('#pdfHoja').checked;
+        lsSet('pdfOpciones', { criterio: crit, incluir: inc, notas: conNotas, lineas: numLineas,
+          respFuera: respClaves.filter(function (k) { return marc.indexOf(k) < 0; }), hojaPorResp: hojaPorResp });
         cerrar();
-        generarPdfTareas(crit, inc, conNotas ? numLineas : 0);
+        generarPdfTareas(crit, inc, conNotas ? numLineas : 0, {
+          marcados: marc.length === respClaves.length ? null : marc, hoja: hojaPorResp
+        });
       });
+    $('#pdfRespBox').onchange = function () { actualizarResp(); };
+    actualizarResp();
     if ($('#pdfNotas')) $('#pdfNotas').onchange = function () {
       conNotas = this.checked;
       $('#pdfNotasLineasWrap').hidden = !conNotas;
@@ -1760,14 +1824,20 @@
     if (e === 'En curso') return [11, 110, 138];// azul (#0B6E8A)
     return [83, 74, 69];
   }
-  function generarPdfTareas(criterio, incluir, lineasNotas) {
+  function generarPdfTareas(criterio, incluir, lineasNotas, opResp) {
     var nLin = Number(lineasNotas) || 0;
     var altoLineaNota = 6.5;
     var extraNota = nLin > 0 ? (nLin * altoLineaNota + 2) : 0;
-    var seleccion = incluir === 'todas' ? tareas().slice()
-      : incluir === 'actual' ? tareasVisiblesLista()
-      : tareas().filter(function (t) { return t.estado !== 'Hecha'; });
+    opResp = opResp || {};
+    var marcados = Array.isArray(opResp.marcados) ? opResp.marcados : null; // null = todos
+    var seleccion = baseSeleccionPdf(incluir);
+    if (marcados) seleccion = seleccion.filter(function (t) { return marcados.indexOf(claveRespPdf(t)) >= 0; });
     if (!seleccion.length) { toast('No hay tareas para incluir en el PDF.', true); return; }
+    // Secciones por responsable (cada una en hoja aparte) si se pide y hay 2 o más personas con tareas
+    var ordenResp = opcionesRespPdf();
+    var respEnSel = ordenResp.filter(function (k) { return seleccion.some(function (t) { return claveRespPdf(t) === k; }); });
+    var porHojas = opResp.hoja !== false && respEnSel.length >= 2;
+    var nombresMarcados = marcados ? ordenResp.filter(function (k) { return marcados.indexOf(k) >= 0; }).map(nombreRespPdf) : null;
     var critObj = CRITERIOS_PDF.filter(function (c) { return c.id === criterio; })[0] || CRITERIOS_PDF[0];
     var incObj = INCLUIR_PDF.filter(function (i) { return i.id === incluir; })[0] || INCLUIR_PDF[0];
     cargando(true);
@@ -1808,6 +1878,12 @@
       doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(GRIS[0], GRIS[1], GRIS[2]);
       doc.text(fechaHora + ' · Impreso por ' + (S.quien || '—'), W - M, y + 16.5, { align: 'right' });
       doc.text(incObj.nombre + ' (' + seleccion.length + (seleccion.length === 1 ? ' tarea' : ' tareas') + ')' + (nLin ? ' · ' + nLin + (nLin === 1 ? ' línea de notas' : ' líneas de notas') : ''), W - M, y + 20.5, { align: 'right' });
+      if (nombresMarcados) {
+        var txtResp = doc.splitTextToSize('Responsables: ' + nombresMarcados.join(', '), 120);
+        doc.setFont('helvetica', 'bold'); doc.setTextColor(GRANATE[0], GRANATE[1], GRANATE[2]);
+        doc.text(txtResp[0] + (txtResp.length > 1 ? '…' : ''), W - M, y + 24.5, { align: 'right' });
+        y += 4;
+      }
 
       y += 23.5;
       doc.setDrawColor(GRANATE[0], GRANATE[1], GRANATE[2]); doc.setLineWidth(0.8);
@@ -1816,13 +1892,31 @@
 
       // Columnas de las tablas (no se repite la columna por la que se agrupa, salvo Lugar en Espacio si tiene lugar exacto)
       var cols = [{ dataKey: 'chk', header: '' }, { dataKey: 'tarea', header: 'Tarea' }, { dataKey: 'lugar', header: 'Lugar' }];
-      if (criterio !== 'responsable') cols.push({ dataKey: 'responsable', header: 'Responsable' });
+      if (criterio !== 'responsable' && !porHojas) cols.push({ dataKey: 'responsable', header: 'Responsable' });
       if (criterio !== 'importancia') cols.push({ dataKey: 'importancia', header: 'Importancia' });
       if (criterio !== 'estado') cols.push({ dataKey: 'estado', header: 'Estado' });
       cols.push({ dataKey: 'limite', header: 'Fecha límite' });
 
-      var grupos = agruparParaPdf(seleccion, criterio);
-      grupos.forEach(function (g) {
+      // Secciones: una por responsable (hoja aparte) o una sola con todo
+      var secciones = porHojas ? respEnSel.map(function (k) {
+        return { clave: k, titulo: nombreRespPdf(k), items: seleccion.filter(function (t) { return claveRespPdf(t) === k; }) };
+      }) : [{ clave: null, items: seleccion }];
+      var grupos = [];
+      secciones.forEach(function (sec, iSec) {
+        if (sec.clave !== null && iSec > 0) { doc.addPage(); y = M + 2; }
+        var gruposSec = agruparParaPdf(sec.items, criterio);
+        if (sec.clave !== null && criterio !== 'responsable') {
+          doc.setFillColor(SUAVE[0], SUAVE[1], SUAVE[2]);
+          doc.rect(M, y, util, 9, 'F');
+          doc.setFillColor(GRANATE[0], GRANATE[1], GRANATE[2]);
+          doc.rect(M, y, 1.6, 9, 'F');
+          doc.setFont('times', 'bold'); doc.setFontSize(13.5); doc.setTextColor(GRANATE[0], GRANATE[1], GRANATE[2]);
+          doc.text('Responsable: ' + sec.titulo + ' (' + sec.items.length + (sec.items.length === 1 ? ' tarea' : ' tareas') + ')', M + 4.5, y + 6.2);
+          y += 13;
+          gruposSec.forEach(function (g) { g.seccion = sec.titulo; });
+        }
+        grupos = grupos.concat(gruposSec);
+      gruposSec.forEach(function (g) {
         if (y > H - 36) { doc.addPage(); y = M + 2; }
         doc.setFont('times', 'bold'); doc.setFontSize(12); doc.setTextColor(GRANATE[0], GRANATE[1], GRANATE[2]);
         doc.text(g.titulo + ' (' + g.items.length + ')', M, y + 4);
@@ -1929,6 +2023,7 @@
         });
         y = doc.lastAutoTable.finalY + 6;
       });
+      });
 
       // Pie de página corporativo en todas las páginas («Página X de Y»)
       var totalPag = doc.getNumberOfPages();
@@ -1941,11 +2036,13 @@
         doc.text('Página ' + p + ' de ' + totalPag, W - M, H - 8, { align: 'right' });
       }
 
-      var nombre = 'Tareas_' + hoyTxt() + '_por-' + criterio + '.pdf';
+      var sufResp = !nombresMarcados ? '' : (nombresMarcados.length > 3 ? '_varios' : '_' + nombresMarcados.map(slugNombrePdf).join('-'));
+      var nombre = 'Tareas_' + hoyTxt() + '_por-' + criterio + sufResp + '.pdf';
       var blob = doc.output('blob');
       window.__ULTIMO_PDF__ = {
         nombre: nombre, criterio: criterio, incluir: incluir,
-        tareas: seleccion.length, grupos: grupos.map(function (g) { return g.titulo + ' (' + g.items.length + ')'; }),
+        tareas: seleccion.length, grupos: grupos.map(function (g) { return (g.seccion ? g.seccion + ' › ' : '') + g.titulo + ' (' + g.items.length + ')'; }),
+        responsables: nombresMarcados || 'todos', hojaPorResponsable: porHojas,
         columnas: cols.map(function (c) { return c.header; }), paginas: totalPag, bytes: blob.size
       };
       cargando(false);

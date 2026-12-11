@@ -305,6 +305,15 @@ details.grupo-prov[open] > summary { border-bottom: 1px solid var(--linea); }
 .sel-fotos-acc .btn-gal-pri { flex: 1; }
 .sel-fotos-acc .btn-cam-sec { flex: 0 0 auto; }
 .enc-ya-app { font-size: 12.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--texto-2); margin: 4px 0 4px; }
+/* Selección por responsable al imprimir (v1.5.1.3) */
+.resp-pdf-box { border: 1.5px solid var(--linea); border-radius: 12px; padding: 10px 12px; margin-bottom: 14px; background: #fff; }
+.resp-pdf-acc { display: flex; gap: 8px; margin-bottom: 8px; }
+.resp-pdf-acc .btn { min-height: 36px; padding: 6px 14px; font-size: 14px; flex: 0 0 auto; }
+.resp-pdf-lista { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 12px; }
+.resp-pdf-it { margin: 0; padding: 7px 0; font-size: 14.5px; }
+.resp-pdf-it span { flex: 1; }
+.resp-pdf-it small { color: var(--texto-2); font-size: 13px; min-width: 18px; text-align: right; }
+.resp-pdf-hoja { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--linea); font-weight: 600; font-size: 14.5px; }
 .notas-pdf-box { border: 1.5px solid var(--linea); border-radius: 12px; padding: 10px 12px; margin-bottom: 14px; background: #FAF7F4; }
 .notas-pdf-box .check { margin: 0; font-weight: 600; font-size: 14.5px; }
 .notas-pdf-lineas { margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
