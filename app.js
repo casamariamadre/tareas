@@ -3,7 +3,7 @@
   'use strict';
   var C = window.CONFIG || {};
   var DEMO = !C.API_URL;
-  var VERSION = '1.5.1.3';
+  var VERSION = '1.5.1.4';
   var S = { pin: null, quien: null, datos: null, sinConexion: false,
             f: { estado: 'abiertas', cat: '', esp: '', resp: '', agrupar: 'importancia', texto: '', soloUrg: false, soloVenc: false },
             gruposLista: {}, detEdit: null, textoHechas: '', hechasAntiguas: null,
@@ -471,7 +471,7 @@
     if (t.urgente && t.prioridad !== 'Alta' && t.estado !== 'Hecha') e += '<span class="etiqueta">Prioridad ' + esc(t.prioridad).toLowerCase() + '</span>';
     if (conCat && nombreCategoria(t)) e += '<span class="etiqueta cat">' + esc(nombreCategoria(t)) + '</span>';
     if (t.responsable) e += '<span class="etiqueta persona">' + esc(t.responsable) + '</span>';
-    if (t.limite && t.estado !== 'Hecha') e += '<span class="etiqueta ' + (vencida(t) ? 'vencida' : 'fecha') + '">' + (vencida(t) ? 'Venció ' : 'Hasta ') + corta(t.limite) + '</span>';
+    if (t.limite && t.estado !== 'Hecha') e += '<span class="etiqueta ' + (vencida(t) ? 'vencida' : 'fecha') + '">' + (vencida(t) ? 'Atrasada · ' : 'Para el ') + corta(t.limite) + '</span>';
     if (t.estado === 'Hecha' && t.hechaEl) e += '<span class="etiqueta fecha">' + legible(String(t.hechaEl).slice(0, 10)) + '</span>';
     var tr = textoRepeticion(t.repetirCada, t.repetirUnidad);
     if (tr) e += '<span class="etiqueta rep">' + esc(tr) + '</span>';
@@ -549,7 +549,7 @@
     var venc = ordenar(visibles.filter(vencida));
     var resto = visibles.filter(function (t) { return !vencida(t); });
     var grupos = [];
-    if (venc.length) grupos.push({ titulo: 'Vencidas', tituloLista: '⏰ Vencidas', clase: 'vencidas', items: venc });
+    if (venc.length) grupos.push({ titulo: 'Atrasadas', tituloLista: '⏰ Atrasadas', clase: 'vencidas', items: venc });
     if (resto.length) grupos = grupos.concat(agruparParaPdf(resto, criterio));
     return grupos;
   }
@@ -592,7 +592,7 @@
       '<select class="entrada' + (f.agrupar !== 'importancia' ? ' activo' : '') + '" id="fAgrupar">' + opcionesAgrupar(f.agrupar || 'importancia') + '</select></div>' +
       '<div class="resumen"><div class="resumen-checks">' +
       '<label class="sub check"><input type="checkbox" id="fUrg"' + (f.soloUrg ? ' checked' : '') + '> Solo urgentes</label>' +
-      '<label class="sub check"><input type="checkbox" id="fVenc"' + (f.soloVenc ? ' checked' : '') + '> Solo vencidas</label>' +
+      '<label class="sub check"><input type="checkbox" id="fVenc"' + (f.soloVenc ? ' checked' : '') + '> Solo atrasadas</label>' +
       '</div>' +
       (hayFiltro ? '<button class="limpiar" id="fLimpiar">Quitar filtros</button>' : '') + '</div>' +
       (visibles.length ? htmlGruposLista(visibles, f.agrupar || 'importancia', !!f.texto)
@@ -673,6 +673,13 @@
   function diferenciasTarea(orig, bor) {
     return Object.keys(cambiosDeEdicion(orig, bor)).length > 0;
   }
+  // Número de datos cambiados (la repetición cuenta como uno) — D32
+  function numCambiosTarea(orig, bor) {
+    var c = cambiosDeEdicion(orig, bor);
+    if (c.repetirUnidad !== undefined) delete c.repetirUnidad;
+    return Object.keys(c).length;
+  }
+  function textoBotonGuardar(n) { return 'Guardar cambios' + (n > 1 ? ' (' + n + ')' : ''); }
   function modalConflicto(avisoTexto, alCerrar) {
     if (!avisoTexto) { if (alCerrar) alCerrar(); return; }
     modal('<p style="line-height:1.5;margin:0 0 16px">' + esc(avisoTexto) + '</p>' +
@@ -740,7 +747,7 @@
       filaEditable('responsable', 'Responsable', esc(v.responsable), 'Sin asignar',
         '<select class="in-linea" id="ed_responsable"><option value="">Sin asignar</option>' +
         respList.map(function (n) { return '<option value="' + esc(n) + '"' + (n === v.responsable ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select>') +
-      filaEditable('limite', 'Fecha límite',
+      filaEditable('limite', 'Fecha de realización',
         v.limite ? '<span' + (vencida(v) ? ' style="color:var(--tel)"' : '') + '>' + legible(v.limite) + '</span>' : '', 'Sin fecha',
         '<input class="in-linea" id="ed_limite" type="date" value="' + esc(v.limite) + '">') +
       (campo === 'repetir'
@@ -766,8 +773,8 @@
         : (v.notas ? '<p class="texto-largo">' + esc(v.notas) + '</p>' : '<p class="vacio-bloque">Toca para añadir notas…</p>')) +
       '</div>' +
       '<p class="error-txt" id="dError"></p>' +
-      (!ed.sucio && mostrarWa(t) ? '<div style="margin-top:12px">' + htmlBloqueWa(t) + '</div>' : '') +
-      (ed.sucio ? '<div class="pie-cambios" id="dBarraCambios"><button type="button" class="btn borde" id="dDescartar">Descartar</button><button type="button" class="btn" id="dGuardar">Guardar cambios</button></div>' : '') +
+      (mostrarWa(t) ? '<div style="margin-top:12px" id="dBloqueWa"' + (ed.sucio ? ' hidden' : '') + '>' + htmlBloqueWa(t) + '</div>' : '') +
+      '<div class="pie-cambios" id="dBarraCambios"' + (ed.sucio ? '' : ' hidden') + '><button type="button" class="btn borde" id="dDescartar">Descartar</button><button type="button" class="btn" id="dGuardar">' + textoBotonGuardar(numCambiosTarea(ed.base, v)) + '</button></div>' +
       '</div>' +
       '<div class="tarjeta estado-rapido"><h2>Estado</h2><div class="segmento tres" id="dEstado">' +
       ESTADOS.map(function (e) { return '<button data-e="' + e + '" class="e-' + claseEstado(e) + (t.estado === e ? ' activo' : '') + '">' + e + '</button>'; }).join('') +
@@ -779,6 +786,17 @@
 
     enlazarVolver();
     enlazarWa(vista);
+
+    // Muestra u oculta la barra Guardar/Descartar SIN volver a dibujar la ficha (D32: el teclado no se cierra al escribir)
+    function actualizarBarraCambios() {
+      ed.sucio = diferenciasTarea(ed.base, v);
+      var barra = $('#dBarraCambios');
+      if (barra) {
+        barra.hidden = !ed.sucio;
+        var bg = $('#dGuardar'); if (bg) bg.textContent = textoBotonGuardar(numCambiosTarea(ed.base, v));
+      }
+      var wa = $('#dBloqueWa'); if (wa) wa.hidden = ed.sucio;
+    }
 
     function recogerCampoActivo() {
       if ($('#ed_titulo')) v.titulo = $('#ed_titulo').value;
@@ -838,15 +856,7 @@
       if (!inp) return;
       inp.oninput = function () {
         v[k] = this.value;
-        var antes = ed.sucio;
-        ed.sucio = diferenciasTarea(ed.base, v);
-        if (antes !== ed.sucio) {
-          // Mostrar u ocultar la barra de Guardar/Descartar sin perder el foco
-          var pos = this.selectionStart;
-          pintarDetalle(t.id);
-          var nuevoInp = $('#ed_' + k);
-          if (nuevoInp) { nuevoInp.focus(); try { nuevoInp.setSelectionRange(pos, pos); } catch (e) {} }
-        }
+        actualizarBarraCambios();
       };
       if (k === 'titulo' || k === 'lugar') {
         inp.onkeydown = function (ev) {
@@ -889,14 +899,7 @@
         $('#ed_repAyuda').textContent = ay;
         $('#ed_repAyuda').hidden = !ay;
       }
-      var antes = ed.sucio;
-      ed.sucio = diferenciasTarea(ed.base, v);
-      if (antes !== ed.sucio) {
-        var valTxt = this.value;
-        pintarDetalle(t.id);
-        var nuevoNum = $('#ed_repCada');
-        if (nuevoNum) { nuevoNum.value = valTxt; nuevoNum.focus(); }
-      }
+      actualizarBarraCambios();
     };
 
     if ($('#dDescartar')) $('#dDescartar').onclick = function () {
@@ -1281,7 +1284,7 @@
         ESTADOS.map(function (e) { return '<button type="button" data-e="' + e + '" class="' + (v.estado === e ? 'activo' : '') + '">' + e + '</button>'; }).join('') + '</div>' : '') +
       '<div class="dos"><label class="campo"><span>Responsable</span><select class="entrada" id="nResp"><option value="">Sin asignar</option>' +
       resp.map(function (n) { return '<option' + (n === v.responsable ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select></label>' +
-      '<label class="campo"><span>Fecha límite</span><input class="entrada" id="nLimite" type="date" value="' + esc(v.limite) + '"></label></div>' +
+      '<label class="campo"><span>Fecha de realización</span><input class="entrada" id="nLimite" type="date" value="' + esc(v.limite) + '"></label></div>' +
       '<div class="campo"><span>Repetir cada</span><div class="fila-rep">' +
       '<input class="entrada rep-num" id="nRepCada" type="number" min="1" max="999" inputmode="numeric" placeholder="—" value="' + (v.repetirUnidad && v.repetirCada ? esc(v.repetirCada) : '') + '">' +
       '<select class="entrada" id="nRepUnidad"><option value="">No se repite</option>' +
@@ -1895,7 +1898,7 @@
       if (criterio !== 'responsable' && !porHojas) cols.push({ dataKey: 'responsable', header: 'Responsable' });
       if (criterio !== 'importancia') cols.push({ dataKey: 'importancia', header: 'Importancia' });
       if (criterio !== 'estado') cols.push({ dataKey: 'estado', header: 'Estado' });
-      cols.push({ dataKey: 'limite', header: 'Fecha límite' });
+      cols.push({ dataKey: 'limite', header: 'Fecha realización' });
 
       // Secciones: una por responsable (hoja aparte) o una sola con todo
       var secciones = porHojas ? respEnSel.map(function (k) {
@@ -1928,7 +1931,7 @@
           var prefUrg = (criterio === 'importancia' && t.urgente) ? 'URGENTE · ' : '';
           var tit = prefUrg + t.titulo + (det ? '\n' + det : '');
           var lug = criterio === 'espacio' ? (t.lugar || '—') : (textoLugar(t) || '—');
-          var lim = t.limite ? legible(t.limite) + (vencida(t) ? ' (vencida)' : '') : '—';
+          var lim = t.limite ? legible(t.limite) + (vencida(t) ? ' (atrasada)' : '') : '—';
           return {
             _t: t,
             chk: '',

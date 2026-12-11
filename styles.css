@@ -225,6 +225,9 @@ details.grupo-lista[open] > summary { border-bottom: 1px solid var(--linea); }
   margin: 10px -16px -16px; padding: 10px 16px; display: flex; gap: 10px; box-shadow: 0 -4px 14px rgba(0,0,0,.1); border-radius: 14px 14px 0 0; }
 .pie-cambios .btn { flex: 1; }
 @media (min-width: 752px) { .pie-cambios { margin: 10px 0 0; } }
+.pie-cambios[hidden] { display: none; }
+/* D32: que la barra fija no tape el campo en el que se escribe */
+.bloque-ed input, .bloque-ed textarea, .bloque-ed select, .in-linea { scroll-margin-bottom: 96px; }
 .texto-largo { white-space: pre-wrap; margin: 4px 0 0; }
 .estado-rapido .segmento button.activo.e-pendiente { background: var(--pri); color: #fff; }
 .estado-rapido .segmento button.activo.e-encurso { background: var(--dia); color: #fff; }
