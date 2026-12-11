@@ -16,7 +16,7 @@
 var PIN = '';              // Dejar vacío aquí; configurar en Propiedades del script (clave PIN).
 var HOJA_ID = '';          // Dejar vacío aquí; configurar en Propiedades del script (clave HOJA_ID).
 var ZONA = 'Europe/Madrid';
-var VERSION = '1.5.1';
+var VERSION = '1.5.1.4';
 
 var ESTADOS = ['Pendiente', 'En curso', 'Hecha'];
 var PRIORIDADES = ['Alta', 'Media', 'Baja'];
@@ -452,7 +452,7 @@ var NOMBRE_CAMPO_ = {
   titulo: 'el título', descripcion: 'la descripción', categoriaId: 'la categoría',
   espacioId: 'el espacio', lugar: 'el lugar exacto', prioridad: 'la prioridad',
   urgente: 'la urgencia', estado: 'el estado', responsable: 'el responsable',
-  limite: 'la fecha límite', notas: 'las notas', repetir: 'la repetición'
+  limite: 'la fecha de realización', notas: 'las notas', repetir: 'la repetición'
 };
 
 function unirY_(arr) {
@@ -475,7 +475,7 @@ function frasesCambioTarea_(antes, despues, campos) {
     else if (k === 'responsable') f.push(despues['Responsable'] ? 'se la asignó a ' + despues['Responsable'] : 'la dejó sin asignar');
     else if (k === 'limite') {
       var lim = fecha_(despues['Fecha límite']);
-      f.push(lim ? 'puso fecha límite ' + legibleFechaCorta_(lim) : 'quitó la fecha límite');
+      f.push(lim ? 'puso fecha de realización ' + legibleFechaCorta_(lim) : 'quitó la fecha de realización');
     }
     else if (k === 'repetir') {
       if (!yaRep) {
@@ -605,7 +605,7 @@ function guardarTarea_(d, quien) {
     if (tiene('responsable')) { o['Responsable'] = texto_(c.responsable, 60); misCampos.push('responsable'); }
     if (tiene('limite')) {
       var lim = texto_(c.limite, 10);
-      if (lim && !/^\d{4}-\d{2}-\d{2}$/.test(lim)) throw new Error('Fecha límite no válida.');
+      if (lim && !/^\d{4}-\d{2}-\d{2}$/.test(lim)) throw new Error('Fecha de realización no válida.');
       o['Fecha límite'] = lim; misCampos.push('limite');
     }
     if (tiene('notas')) { o['Notas'] = texto_(c.notas, 2000); misCampos.push('notas'); }
@@ -660,7 +660,7 @@ function guardarTarea_(d, quien) {
   var prioridad = PRIORIDADES.indexOf(t.prioridad) >= 0 ? t.prioridad : 'Media';
   var estado = normalizarEstado_(t.estado) || 'Pendiente';
   var limite = texto_(t.limite, 10);
-  if (limite && !/^\d{4}-\d{2}-\d{2}$/.test(limite)) throw new Error('Fecha límite no válida.');
+  if (limite && !/^\d{4}-\d{2}-\d{2}$/.test(limite)) throw new Error('Fecha de realización no válida.');
   var repN = normalizarRepeticion_(t.repetirCada, t.repetirUnidad);
   var catN = buscarElemento_('categorias', t.categoriaId);
   var espN = buscarElemento_('espacios', t.espacioId);
