@@ -3,12 +3,13 @@
   'use strict';
   var C = window.CONFIG || {};
   var DEMO = !C.API_URL;
-  var VERSION = '1.5.1.4';
+  var VERSION = '1.5.1.5';
   var S = { pin: null, quien: null, datos: null, sinConexion: false,
             f: { estado: 'abiertas', cat: '', esp: '', resp: '', agrupar: 'importancia', texto: '', soloUrg: false, soloVenc: false },
             gruposLista: {}, detEdit: null, textoHechas: '', hechasAntiguas: null,
             prov: { texto: '', inactivos: false, abiertos: {} },
-            fotosF: 'sin', seg: {}, borrador: {}, nuevasFotos: [], driveNoVa: false };
+            fotosF: 'sin', seg: {}, borrador: {}, nuevasFotos: [], driveNoVa: false,
+            accGuardar: null, leerNueva: null, baseNueva: '', nuevaRec: null, borradorOfrecido: false, borradorMio: false };
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
   var vista = $('#vista');
@@ -171,18 +172,18 @@
 
   function editando() {
     var v = ruta().vista;
-    return v === 'nueva' || v === 'editar' || (v === 'tarea' && S.detEdit && S.detEdit.sucio);
+    return v === 'nueva' || v === 'editar' || haySinGuardar();
   }
 
   /** Recarga datos. Si se está escribiendo una tarea NO se redibuja (para no perder lo escrito). */
   function recargar(silencioso) {
     if (!silencioso) cargando(true);
-    return api('inicial').then(function () { if (!abrirTareaPendiente() && !editando() && $('#modal').hidden) pintar(); })
+    return api('inicial').then(function () { if (!abrirTareaPendiente() && !editando() && $('#modal').hidden) pintar(); ofrecerBorrador(); })
       .catch(function (e) {
         if (e.codigo === 'CLAVE') return salir('El PIN ha cambiado. Vuelve a entrar.');
         if (e.codigo === 'PERSONA' || e.codigo === 'SIN_PIN' || e.codigo === 'BLOQUEO') return salir(e.message);
         var c = lsGet('cache');
-        if (e.red && c) { S.datos = c.datos; S.sinConexion = true; avisoConexion(); if (!abrirTareaPendiente() && !editando()) pintar(); }
+        if (e.red && c) { S.datos = c.datos; S.sinConexion = true; avisoConexion(); if (!abrirTareaPendiente() && !editando()) pintar(); ofrecerBorrador(); }
         else if (!silencioso) toast(e.message, true);
       })
       .then(function () { cargando(false); });
@@ -346,17 +347,91 @@
     var seg = h.split('?')[0].split('/');
     return { vista: seg[0] || 'lista', id: seg[1] ? decodeURIComponent(seg[1]) : null };
   }
-  function comprobarSalirDetalle() {
-    if (S.detEdit && S.detEdit.sucio) {
-      return confirmar('Tienes cambios sin guardar en esta tarea. ¿Salir y descartarlos?', 'Descartar y salir', true).then(function (ok) {
-        if (ok) S.detEdit = null;
-        return ok;
-      });
-    }
-    return Promise.resolve(true);
+  // ---------------- Cambios sin guardar (D33) ----------------
+  // Vale para la ficha de la tarea (datos y avance sin anotar) y para «Nueva».
+  function rutaPintada() {
+    var seg = String(S.rutaPintada || '').replace(/^#\/?/, '').split('?')[0].split('/');
+    return { vista: seg[0] || 'lista', id: seg[1] ? decodeURIComponent(seg[1]) : null };
   }
+  function avancePendiente(id) { var b = S.borrador[id]; return !!(b && (String(b.texto || '').trim() || (b.fotos || []).length)); }
+  function haySinGuardar() {
+    if (!S.quien) return false;
+    var r = rutaPintada();
+    if (r.vista === 'nueva') return !!S.leerNueva && (JSON.stringify(S.leerNueva()) !== S.baseNueva || S.nuevasFotos.length > 0);
+    if (r.vista === 'tarea') return !!(S.detEdit && S.detEdit.id === r.id && S.detEdit.sucio) || avancePendiente(r.id);
+    return false;
+  }
+  function descartarPendiente() {
+    var r = rutaPintada();
+    if (r.vista === 'nueva') { S.leerNueva = null; S.nuevasFotos = []; }
+    if (r.vista === 'tarea') { S.detEdit = null; delete S.borrador[r.id]; }
+    guardarBorrador();
+  }
+  /** Pregunta qué hacer con lo que no se ha guardado. Devuelve true si se puede salir. */
+  function comprobarSalir() {
+    if (!haySinGuardar()) return Promise.resolve(true);
+    var r = rutaPintada(), hayFotos = r.vista === 'nueva' && S.nuevasFotos.length;
+    return new Promise(function (ok) {
+      modal('<h2>No has guardado los cambios</h2><p>' + (r.vista === 'nueva' ? 'La tarea nueva todavía no está apuntada.' : 'Hay cambios en esta tarea sin guardar.') +
+        (hayFotos ? ' Si sales sin guardar, sus fotos quedan en «Fotos», sin asignar.' : '') + '</p>' +
+        '<div class="btns-salida"><button class="btn" data-r="guardar">Guardar y salir</button>' +
+        '<button class="btn peligro" data-r="salir">Salir sin guardar</button>' +
+        '<button class="btn borde" data-r="seguir">Seguir aquí</button></div>',
+        function (e, cerrar) { var b = e.target.closest('[data-r]'); if (b) { cerrar(); ok(b.dataset.r); } });
+      $('#modal').addEventListener('click', function f(e) { if (e.target === this) { this.removeEventListener('click', f); ok('seguir'); } });
+    }).then(function (que) {
+      if (que === 'salir') { descartarPendiente(); return true; }
+      if (que === 'guardar' && S.accGuardar) return S.accGuardar();
+      return false;
+    });
+  }
+  // Borrador en el propio móvil, por si la app se cierra de golpe.
+  function guardarBorrador() {
+    if (!S.quien) return;
+    if (!haySinGuardar()) { if (S.borradorMio) { lsDel('borradorSalida'); S.borradorMio = false; } return; }
+    var r = rutaPintada(), b = { quien: S.quien, cuando: Date.now(), tipo: r.vista };
+    if (r.vista === 'nueva') { b.v = S.leerNueva(); b.fotos = S.nuevasFotos; }
+    else {
+      b.id = r.id;
+      if (S.detEdit && S.detEdit.id === r.id && S.detEdit.sucio) { b.base = S.detEdit.base; b.v = S.detEdit.v; }
+      if (avancePendiente(r.id)) b.avance = S.borrador[r.id];
+    }
+    lsSet('borradorSalida', b); S.borradorMio = true;
+  }
+  function ofrecerBorrador() {
+    if (S.borradorOfrecido || !S.quien || !S.datos) return;
+    S.borradorOfrecido = true;
+    var b = lsGet('borradorSalida');
+    if (!b || b.quien !== S.quien || S.borradorMio) return;
+    var t = b.tipo === 'tarea' ? tarea(b.id) : null;
+    if (b.tipo === 'tarea' && !t) { lsDel('borradorSalida'); return; }
+    var nombre = t ? t.titulo : ((b.v && b.v.titulo) || 'Tarea nueva');
+    modal('<h2>Quedaron cambios sin guardar</h2><p>En <b>' + esc(nombre) + '</b>, el ' +
+      esc(new Date(b.cuando).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })) + '. ¿Quieres recuperarlos?</p>' +
+      '<div class="btns-salida"><button class="btn" data-r="si">Recuperar</button><button class="btn borde" data-r="no">Descartarlos</button></div>',
+      function (e, cerrar) {
+        var x = e.target.closest('[data-r]'); if (!x) return;
+        cerrar();
+        if (x.dataset.r === 'no') { lsDel('borradorSalida'); return; }
+        comprobarSalir().then(function (ok) { if (ok) recuperarBorrador(b); });
+      });
+  }
+  function recuperarBorrador(b) {
+    var h;
+    if (b.tipo === 'nueva') { S.nuevaRec = { v: b.v, fotos: b.fotos || [] }; h = '#/nueva'; }
+    else {
+      S.detEdit = b.v ? { id: b.id, base: b.base, v: b.v, campo: null, sucio: true } : null;
+      if (b.avance) S.borrador[b.id] = b.avance;
+      h = '#/tarea/' + encodeURIComponent(b.id);
+    }
+    S.borradorMio = true;
+    if (location.hash === h) pintar(); else { S.rutaPintada = null; location.hash = h; }
+  }
+  // Abre el calendario del dispositivo al tocar el campo.
+  function abrirCalendario(inp) { try { if (inp.showPicker) inp.showPicker(); } catch (e) {} }
+  function fechaRazonable(s) { return /^20\d\d-\d\d-\d\d$/.test(s); }
   function ir(h) {
-    comprobarSalirDetalle().then(function (ok) {
+    comprobarSalir().then(function (ok) {
       if (!ok) return;
       if (location.hash === '#/' + h) pintar(); else location.hash = '/' + h;
     });
@@ -364,7 +439,7 @@
   var historial = 0;
   window.addEventListener('hashchange', function () { historial++; });
   function volver() {
-    comprobarSalirDetalle().then(function (ok) {
+    comprobarSalir().then(function (ok) {
       if (!ok) return;
       if (historial > 0 && history.length > 1) history.back(); else { if (location.hash === '#/lista') pintar(); else location.hash = '/lista'; }
     });
@@ -380,17 +455,13 @@
       history.replaceState(null, '', location.pathname + '#/tarea/' + encodeURIComponent(r.id));
       r = ruta();
     }
-    if (r.vista !== 'tarea' || (S.detEdit && S.detEdit.id !== r.id)) {
-      if (S.detEdit && S.detEdit.sucio && S.rutaPintada && S.rutaPintada !== location.hash) {
-        var hashPrevio = S.rutaPintada;
-        history.replaceState(null, '', location.pathname + hashPrevio);
-        comprobarSalirDetalle().then(function (ok) {
-          if (ok) { location.hash = '/' + r.vista + (r.id ? '/' + encodeURIComponent(r.id) : ''); }
-        });
-        return;
-      }
-      if (r.vista !== 'tarea') S.detEdit = null;
+    if (S.rutaPintada && S.rutaPintada !== location.hash && haySinGuardar()) {
+      var destino = location.hash;
+      history.replaceState(null, '', location.pathname + S.rutaPintada);
+      comprobarSalir().then(function (ok) { if (ok) location.hash = destino || '#/lista'; });
+      return;
     }
+    if (r.vista !== 'tarea') S.detEdit = null;
     $('#menu').hidden = false; $('#btnRecargar').hidden = false;
     if ($('#btnImprimir')) $('#btnImprimir').hidden = r.vista !== 'lista';
     actualizarGlobo();
@@ -451,8 +522,8 @@
       cargando(true);
       api('inicial').then(function () {
         lsSet('quien', nombre); lsSet('pin', pin);
-        if (abrirTareaPendiente()) return;
-        if (!location.hash || location.hash === '#/') location.hash = '/lista'; else pintar();
+        if (!abrirTareaPendiente()) { if (!location.hash || location.hash === '#/') location.hash = '/lista'; else pintar(); }
+        ofrecerBorrador();
       }).catch(function (e) {
         S.quien = null; S.pin = null;
         $('#lError').textContent = e.codigo === 'CLAVE' ? 'PIN incorrecto.' : (e.message || 'No se pudo conectar. Revisa la dirección API_URL de config.js.');
@@ -461,7 +532,7 @@
     $('#lEntrar').onclick = entrar;
     $('#lPin').onkeydown = function (e) { if (e.key === 'Enter') entrar(); };
   }
-  function salir(msg) { lsDel('pin'); lsDel('cache'); S.pin = null; S.quien = null; S.datos = null; S.hechasAntiguas = null; S.detEdit = null; location.hash = ''; pintarLogin(msg); }
+  function salir(msg) { guardarBorrador(); S.borradorOfrecido = false; S.borradorMio = false; S.borrador = {}; S.leerNueva = null; S.rutaPintada = null; lsDel('pin'); lsDel('cache'); S.pin = null; S.quien = null; S.datos = null; S.hechasAntiguas = null; S.detEdit = null; location.hash = ''; pintarLogin(msg); }
 
   // ---------------- Tarjeta de tarea ----------------
   function etiquetas(t, conCat) {
@@ -730,7 +801,7 @@
         ? '<input class="entrada det-tit-in" id="ed_titulo" maxlength="150" value="' + esc(v.titulo) + '">'
         : '<button type="button" class="det-tit-btn" data-ed="titulo"><span>' + esc(v.titulo) + '</span><small>✎</small></button>') +
       '<div class="det-acc"><button class="btn peligro discreto" id="dBorrar">' + ICO.borrar + 'Borrar</button></div></div>' +
-      etiquetas(v, false) +
+      '<div id="dEtiquetas">' + etiquetas(v, false) + '</div>' +
       '<div style="margin-top:10px">' +
       filaEditable('espacioId', 'Espacio', esc(nomEsp), 'Sin espacio',
         '<select class="in-linea" id="ed_espacioId">' + opciones('espacios', v.espacioId, '— Sin espacio —') + '</select>') +
@@ -747,9 +818,10 @@
       filaEditable('responsable', 'Responsable', esc(v.responsable), 'Sin asignar',
         '<select class="in-linea" id="ed_responsable"><option value="">Sin asignar</option>' +
         respList.map(function (n) { return '<option value="' + esc(n) + '"' + (n === v.responsable ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select>') +
-      filaEditable('limite', 'Fecha de realización',
-        v.limite ? '<span' + (vencida(v) ? ' style="color:var(--tel)"' : '') + '>' + legible(v.limite) + '</span>' : '', 'Sin fecha',
-        '<input class="in-linea" id="ed_limite" type="date" value="' + esc(v.limite) + '">') +
+      '<div class="dato editable fila-fecha"><span>Fecha de realización</span>' +
+      '<span class="val" id="dLimiteTxt"></span>' +
+      '<input id="ed_limite" type="date" min="2000-01-01" max="2099-12-31" aria-label="Fecha de realización" value="' + esc(v.limite) + '">' +
+      '<button type="button" class="quitar-fecha" id="dQuitarFecha">Quitar fecha</button></div>' +
       (campo === 'repetir'
         ? '<div class="rep-inline" data-ed="repetir"><span style="font-size:13px;color:var(--texto-2);font-weight:600">Repetir cada</span>' +
           '<div class="fila-rep">' +
@@ -760,7 +832,7 @@
           '<p class="ayuda-rep" id="ed_repAyuda"' + (v.repetirUnidad && v.repetirCada ? '' : ' hidden') + '>' + esc(textoAyudaRepeticion(v.limite, v.repetirCada, v.repetirUnidad)) + '</p></div>'
         : filaEditable('repetir', 'Repetir cada', esc(textoRepeticionSinIcono(v.repetirCada, v.repetirUnidad)), 'No se repite', '') +
           (v.repetirUnidad && v.repetirCada && v.estado !== 'Hecha' && !t.siguienteId
-            ? '<p class="ayuda-rep" style="margin:-2px 0 6px">' + esc(textoAyudaRepeticion(v.limite, v.repetirCada, v.repetirUnidad)) + '</p>' : '')) +
+            ? '<p class="ayuda-rep" id="dRepAyuda" style="margin:-2px 0 6px">' + esc(textoAyudaRepeticion(v.limite, v.repetirCada, v.repetirUnidad)) + '</p>' : '')) +
       '</div>' +
       '<div class="bloque-ed" data-ed="descripcion"><h3><span>Descripción</span><small>✎</small></h3>' +
       (campo === 'descripcion'
@@ -772,17 +844,17 @@
         ? '<textarea class="entrada" id="ed_notas" maxlength="2000" placeholder="Ej.: Llamado al fontanero el lunes">' + esc(v.notas) + '</textarea>'
         : (v.notas ? '<p class="texto-largo">' + esc(v.notas) + '</p>' : '<p class="vacio-bloque">Toca para añadir notas…</p>')) +
       '</div>' +
-      '<p class="error-txt" id="dError"></p>' +
       (mostrarWa(t) ? '<div style="margin-top:12px" id="dBloqueWa"' + (ed.sucio ? ' hidden' : '') + '>' + htmlBloqueWa(t) + '</div>' : '') +
-      '<div class="pie-cambios" id="dBarraCambios"' + (ed.sucio ? '' : ' hidden') + '><button type="button" class="btn borde" id="dDescartar">Descartar</button><button type="button" class="btn" id="dGuardar">' + textoBotonGuardar(numCambiosTarea(ed.base, v)) + '</button></div>' +
       '</div>' +
       '<div class="tarjeta estado-rapido"><h2>Estado</h2><div class="segmento tres" id="dEstado">' +
-      ESTADOS.map(function (e) { return '<button data-e="' + e + '" class="e-' + claseEstado(e) + (t.estado === e ? ' activo' : '') + '">' + e + '</button>'; }).join('') +
+      ESTADOS.map(function (e) { return '<button data-e="' + e + '" class="e-' + claseEstado(e) + (v.estado === e ? ' activo' : '') + '">' + e + '</button>'; }).join('') +
       '</div></div>' +
       bloqueFotosTarea(t) + bloqueSeguimiento(t) +
       '<p class="pie-meta">Apuntada por ' + esc(t.creadoPor || '—') + ' el ' + legible(t.creadoEl) +
       (t.modificadoEl && t.modificadoEl !== t.creadoEl ? '<br>Último cambio: ' + esc(t.modificadoPor) + ', ' + legible(t.modificadoEl) : '') +
-      (t.hechaEl ? '<br>Hecha el ' + legible(t.hechaEl) : '') + '</p>';
+      (t.hechaEl ? '<br>Hecha el ' + legible(t.hechaEl) : '') + '</p>' +
+      // Al final de la pantalla: así la barra se ve siempre, también desde Estado, Fotos y Seguimiento
+      '<div class="pie-cambios" id="dBarraCambios"' + (ed.sucio ? '' : ' hidden') + '><p class="error-txt" id="dError"></p><button type="button" class="btn borde" id="dDescartar">Descartar</button><button type="button" class="btn" id="dGuardar">' + textoBotonGuardar(numCambiosTarea(ed.base, v)) + '</button></div>';
 
     enlazarVolver();
     enlazarWa(vista);
@@ -804,7 +876,6 @@
       if ($('#ed_lugar')) v.lugar = $('#ed_lugar').value;
       if ($('#ed_categoriaId')) v.categoriaId = $('#ed_categoriaId').value;
       if ($('#ed_responsable')) v.responsable = $('#ed_responsable').value;
-      if ($('#ed_limite')) v.limite = $('#ed_limite').value;
       if ($('#ed_repUnidad')) {
         var uR = $('#ed_repUnidad').value;
         var cR = Math.floor(Number(($('#ed_repCada') && $('#ed_repCada').value) || 0));
@@ -815,6 +886,28 @@
       if ($('#ed_notas')) v.notas = $('#ed_notas').value;
       ed.sucio = diferenciasTarea(ed.base, v);
     }
+
+    // Fecha: el calendario se abre al tocar la fila, y al elegir solo cambia el texto (no se redibuja la ficha)
+    function pintarFecha() {
+      var tx = $('#dLimiteTxt');
+      tx.className = 'val' + (v.limite ? '' : ' vacio-val');
+      tx.innerHTML = (v.limite ? '<span' + (vencida(v) ? ' style="color:var(--tel)"' : '') + '>' + legible(v.limite) + '</span>' : 'Sin fecha') + ' <small class="lapiz">✎</small>';
+      $('#dQuitarFecha').hidden = !v.limite;
+      $('#dEtiquetas').innerHTML = etiquetas(v, false);
+      var ay = textoAyudaRepeticion(v.limite, v.repetirCada, v.repetirUnidad);
+      ['#dRepAyuda', '#ed_repAyuda'].forEach(function (x) { if ($(x)) $(x).textContent = ay; });
+    }
+    pintarFecha();
+    $('#ed_limite').onclick = function () { abrirCalendario(this); };
+    $('#ed_limite').oninput = $('#ed_limite').onchange = function () {
+      if (this.value && !fechaRazonable(this.value)) return; // año a medio escribir
+      v.limite = this.value;
+      pintarFecha(); actualizarBarraCambios();
+    };
+    $('#dQuitarFecha').onclick = function () {
+      $('#ed_limite').value = ''; v.limite = '';
+      pintarFecha(); actualizarBarraCambios(); guardarBorrador();
+    };
 
     // Abrir un campo al tocarlo
     $$('[data-ed]', vista).forEach(function (el) {
@@ -835,16 +928,10 @@
     });
 
     // Eventos del control activo
-    ['espacioId', 'categoriaId', 'responsable', 'limite'].forEach(function (k) {
+    ['espacioId', 'categoriaId', 'responsable'].forEach(function (k) {
       var sel = $('#ed_' + k);
       if (!sel) return;
       sel.onchange = function () {
-        v[k] = this.value;
-        ed.campo = null;
-        ed.sucio = diferenciasTarea(ed.base, v);
-        pintarDetalle(t.id);
-      };
-      sel.onblur = function () {
         v[k] = this.value;
         ed.campo = null;
         ed.sucio = diferenciasTarea(ed.base, v);
@@ -905,8 +992,10 @@
     if ($('#dDescartar')) $('#dDescartar').onclick = function () {
       S.detEdit = null;
       pintarDetalle(t.id);
+      guardarBorrador();
     };
-    if ($('#dGuardar')) $('#dGuardar').onclick = function () {
+    /** Guarda todos los cambios de una vez. Devuelve true si se han guardado. */
+    function guardarFicha(saliendo) {
       recogerCampoActivo();
       v.titulo = String(v.titulo || '').trim();
       if (!v.titulo) {
@@ -914,7 +1003,7 @@
         pintarDetalle(t.id);
         if ($('#dError')) $('#dError').textContent = 'Escribe el título de la tarea.';
         if ($('#ed_titulo')) $('#ed_titulo').focus();
-        return;
+        return Promise.resolve(false);
       }
       v.lugar = String(v.lugar || '').trim();
       v.descripcion = String(v.descripcion || '').trim();
@@ -923,38 +1012,42 @@
       var cambios = cambiosDeEdicion(baseEnvio, v);
       var respAntes = baseEnvio.responsable || '';
       var pedirWa = !!(cambios.responsable && v.responsable && v.responsable !== S.quien && v.responsable !== respAntes);
-      guardar('guardarTarea', { id: t.id, version: baseEnvio.version, cambios: cambios, base: baseEnvio }, null).then(function (d) {
+      return guardar('guardarTarea', { id: t.id, version: baseEnvio.version, cambios: cambios, base: baseEnvio }, null).then(function (d) {
         S.detEdit = null;
-        pintarDetalle(t.id);
-        if (d && d.conflicto) {
-          modalConflicto(d.conflicto, function () {
-            if (pedirWa) modalAvisoGuardado(t.id, function () { pintarDetalle(t.id); });
-          });
-        } else {
-          toast('Cambios guardados');
-          if (pedirWa) modalAvisoGuardado(t.id, function () { pintarDetalle(t.id); });
-        }
-      }, function (e) { if (e && e.message !== 'sin conexión' && $('#dError')) $('#dError').textContent = e.message; });
+        guardarBorrador();
+        if (!saliendo) pintarDetalle(t.id);
+        actualizarGlobo();
+        return new Promise(function (listo) {
+          var fin = function () { listo(true); };
+          var wa = function () { if (pedirWa) modalAvisoGuardado(t.id, fin); else fin(); };
+          if (d && d.conflicto) return modalConflicto(d.conflicto, wa);
+          toast(d && d.siguiente && d.siguiente.limite ? 'Cambios guardados · Siguiente revisión: ' + legible(d.siguiente.limite) : 'Cambios guardados');
+          wa();
+        }).then(function () {
+          if (!saliendo && rutaPintada().id === t.id && !haySinGuardar()) pintarDetalle(t.id);
+          return true;
+        });
+      }, function (e) { if (e && e.message !== 'sin conexión' && $('#dError')) $('#dError').textContent = e.message; return false; });
+    }
+    if ($('#dGuardar')) $('#dGuardar').onclick = function () { guardarFicha(false); };
+    // «Guardar y salir»: los datos de la ficha y, si lo hay, el avance sin anotar
+    S.accGuardar = function () {
+      return (ed.sucio ? guardarFicha(true) : Promise.resolve(true)).then(function (ok) {
+        if (!ok || !avancePendiente(t.id)) return ok;
+        var b = S.borrador[t.id];
+        return guardar('anotar', { tareaId: t.id, texto: String(b.texto || '').trim(), fotos: b.fotos || [] }, 'Guardado').then(function () {
+          delete S.borrador[t.id]; guardarBorrador(); return true;
+        }, function () { if (S.quien) pintarDetalle(t.id); return false; });
+      });
     };
 
+    // El estado se acumula con los demás cambios (D33)
     $('#dEstado').onclick = function (e) {
-      var b = e.target.closest('button'); if (!b || b.dataset.e === t.estado) return;
+      var b = e.target.closest('button'); if (!b || b.dataset.e === v.estado) return;
       recogerCampoActivo();
-      var nuevoEst = b.dataset.e;
-      var baseVista = (S.detEdit && S.detEdit.id === t.id && S.detEdit.base) ? JSON.parse(JSON.stringify(S.detEdit.base)) : JSON.parse(JSON.stringify(t));
-      guardar('cambiarEstado', { id: t.id, estado: nuevoEst, version: baseVista.version, base: baseVista }, null).then(function (d) {
-        if (S.detEdit && S.detEdit.id === t.id && S.detEdit.sucio) {
-          S.detEdit.v.estado = nuevoEst;
-          var tNueva = tarea(t.id);
-          if (tNueva) { S.detEdit.base.estado = nuevoEst; S.detEdit.base.version = tNueva.version; }
-        } else {
-          S.detEdit = null;
-        }
-        pintar();
-        if (d && d.conflicto) modalConflicto(d.conflicto);
-        else if (d && d.siguiente && d.siguiente.limite) toast('Estado: ' + nuevoEst + ' · Siguiente revisión: ' + legible(d.siguiente.limite));
-        else toast('Estado: ' + nuevoEst);
-      }, function () {});
+      v.estado = b.dataset.e;
+      ed.sucio = diferenciasTarea(ed.base, v);
+      pintarDetalle(t.id);
     };
     enlazarSelectorFotosTarea(t);
     enlazarSeguimiento(t);
@@ -962,7 +1055,7 @@
     $('#dBorrar').onclick = function () {
       confirmar('¿Borrar «' + esc(t.titulo) + '»? No se puede deshacer. Si ya está resuelta, mejor márcala como <b>Hecha</b> para que quede en el historial.', 'Borrar', true).then(function (ok) {
         if (!ok) return;
-        S.detEdit = null;
+        S.detEdit = null; delete S.borrador[t.id]; guardarBorrador();
         if (Array.isArray(S.hechasAntiguas)) S.hechasAntiguas = S.hechasAntiguas.filter(function (x) { return x.id !== t.id; });
         guardar('borrarTarea', { id: t.id }, 'Borrada').then(function () { ir('lista'); }, function () {});
       });
@@ -1195,7 +1288,7 @@
       b.texto = $('#sTexto').value.trim();
       if (!b.texto && !b.fotos.length) { toast('Escribe algo o añade una foto.', true); $('#sTexto').focus(); return; }
       guardar('anotar', { tareaId: t.id, texto: b.texto, fotos: b.fotos }, 'Anotado').then(function () {
-        delete S.borrador[t.id];
+        delete S.borrador[t.id]; guardarBorrador();
         (S.seg[t.id] = S.seg[t.id] || {})[hoyTxt()] = true;
         pintar();
       }, function () {});
@@ -1284,7 +1377,8 @@
         ESTADOS.map(function (e) { return '<button type="button" data-e="' + e + '" class="' + (v.estado === e ? 'activo' : '') + '">' + e + '</button>'; }).join('') + '</div>' : '') +
       '<div class="dos"><label class="campo"><span>Responsable</span><select class="entrada" id="nResp"><option value="">Sin asignar</option>' +
       resp.map(function (n) { return '<option' + (n === v.responsable ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select></label>' +
-      '<label class="campo"><span>Fecha de realización</span><input class="entrada" id="nLimite" type="date" value="' + esc(v.limite) + '"></label></div>' +
+      '<div><label class="campo"><span>Fecha de realización</span><input class="entrada" id="nLimite" type="date" min="2000-01-01" max="2099-12-31" value="' + esc(v.limite) + '"></label>' +
+      '<button type="button" class="quitar-fecha" id="nQuitarFecha"' + (v.limite ? '' : ' hidden') + '>Quitar fecha</button></div></div>' +
       '<div class="campo"><span>Repetir cada</span><div class="fila-rep">' +
       '<input class="entrada rep-num" id="nRepCada" type="number" min="1" max="999" inputmode="numeric" placeholder="—" value="' + (v.repetirUnidad && v.repetirCada ? esc(v.repetirCada) : '') + '">' +
       '<select class="entrada" id="nRepUnidad"><option value="">No se repite</option>' +
@@ -1315,14 +1409,37 @@
       if (n >= 1 && $('#nRepUnidad') && !$('#nRepUnidad').value) $('#nRepUnidad').value = 'meses';
       actualizarAyudaNueva();
     };
-    if ($('#nLimite')) $('#nLimite').onchange = actualizarAyudaNueva;
+    function cambioFecha() { $('#nQuitarFecha').hidden = !$('#nLimite').value; actualizarAyudaNueva(); }
+    $('#nLimite').onclick = function () { abrirCalendario(this); };
+    $('#nLimite').oninput = $('#nLimite').onchange = cambioFecha;
+    $('#nQuitarFecha').onclick = function () { $('#nLimite').value = ''; cambioFecha(); guardarBorrador(); };
     $('#nPrio').onclick = function (e) { var b = e.target.closest('button'); if (!b) return; v.prioridad = b.dataset.p; $$('button', this).forEach(function (x) { x.classList.toggle('activo', x === b); }); };
     $('#nUrg').onchange = function () { v.urgente = this.checked; $('#nUrgL').classList.toggle('on', this.checked); };
     if ($('#nEstado')) $('#nEstado').onclick = function (e) { var b = e.target.closest('button'); if (!b) return; v.estado = b.dataset.e; $$('button', this).forEach(function (x) { x.classList.toggle('activo', x === b); }); };
-    $('#nCancelar').onclick = function () { S.nuevasFotos = []; if (t) volver(); else ir('lista'); };
-    $('#nGuardar').onclick = function () {
+    $('#nCancelar').onclick = function () { if (t) volver(); else ir('lista'); };
+    // Lo escrito hasta ahora (para avisar al salir y para el borrador)
+    if (!t) {
+      S.leerNueva = function () {
+        var u = $('#nRepUnidad').value;
+        return { titulo: $('#nTitulo').value.trim(), espacioId: $('#nEsp').value, categoriaId: $('#nCat').value, lugar: $('#nLugar').value.trim(),
+                 prioridad: v.prioridad, urgente: !!v.urgente, responsable: $('#nResp').value, limite: $('#nLimite').value,
+                 repetirUnidad: u, repetirCada: u ? $('#nRepCada').value : '', descripcion: $('#nDesc').value.trim() };
+      };
+      S.baseNueva = JSON.stringify(S.leerNueva());
+      if (S.nuevaRec) {
+        var rec = S.nuevaRec.v; S.nuevasFotos = S.nuevaRec.fotos; S.nuevaRec = null;
+        $('#nTitulo').value = rec.titulo; $('#nEsp').value = rec.espacioId; $('#nCat').value = rec.categoriaId; $('#nLugar').value = rec.lugar;
+        $('#nResp').value = rec.responsable; $('#nLimite').value = rec.limite; $('#nDesc').value = rec.descripcion;
+        $('#nRepUnidad').value = rec.repetirUnidad; $('#nRepCada').value = rec.repetirCada;
+        v.prioridad = rec.prioridad; v.urgente = rec.urgente; $('#nUrg').checked = rec.urgente; $('#nUrgL').classList.toggle('on', rec.urgente);
+        $$('#nPrio button').forEach(function (x) { x.classList.toggle('activo', x.dataset.p === v.prioridad); });
+        cambioFecha(); pintarFotosFormNueva();
+      }
+    }
+    function guardarForm(saliendo) {
       v.titulo = $('#nTitulo').value.trim();
-      if (!v.titulo) { $('#nError').textContent = 'Escribe qué hace falta.'; $('#nTitulo').focus(); return; }
+      if (!v.titulo) { $('#nError').textContent = 'Escribe qué hace falta.'; $('#nTitulo').focus(); return Promise.resolve(false); }
+      if ($('#nLimite').value && !fechaRazonable($('#nLimite').value)) { $('#nError').textContent = 'Revisa la fecha de realización.'; return Promise.resolve(false); }
       var respAntes = t ? (t.responsable || '') : '';
       v.espacioId = $('#nEsp').value; v.categoriaId = $('#nCat').value; v.lugar = $('#nLugar').value.trim();
       v.responsable = $('#nResp').value; v.limite = $('#nLimite').value; v.descripcion = $('#nDesc').value.trim();
@@ -1333,19 +1450,22 @@
       if ($('#nNotas')) v.notas = $('#nNotas').value.trim();
       var pedirWa = !!(v.responsable && v.responsable !== S.quien && v.responsable !== respAntes);
       var fotosAsig = (!t && S.nuevasFotos && S.nuevasFotos.length) ? S.nuevasFotos.slice() : [];
-      guardar('guardarTarea', { tarea: v }, t ? 'Cambios guardados' : 'Apuntada').then(function (d) {
-        S.nuevasFotos = [];
-        var pFotos = (fotosAsig.length && d && d.id) ? guardar('fotosATarea', { tareaId: d.id, fotos: fotosAsig }) : Promise.resolve();
+      return guardar('guardarTarea', { tarea: v }, t ? 'Cambios guardados' : 'Apuntada').then(function (d) {
+        // La tarea ya está en la hoja: aunque fallen las fotos (quedan en «Fotos», sin asignar), no se vuelve a apuntar
+        S.nuevasFotos = []; S.leerNueva = null; guardarBorrador();
+        var pFotos = (fotosAsig.length && d && d.id) ? guardar('fotosATarea', { tareaId: d.id, fotos: fotosAsig }).catch(function () {}) : Promise.resolve();
         return pFotos.then(function () {
-          var salirForm = function () {
-            if (t) { history.length > 1 && historial > 0 ? history.back() : ir('tarea/' + encodeURIComponent(t.id)); }
-            else ir('lista');
-          };
-          if (pedirWa && d && d.id) modalAvisoGuardado(d.id, salirForm);
-          else salirForm();
+          return new Promise(function (listo) { if (pedirWa && d && d.id) modalAvisoGuardado(d.id, listo); else listo(); });
+        }).then(function () {
+          if (saliendo || !S.quien) return true;
+          if (t) { history.length > 1 && historial > 0 ? history.back() : ir('tarea/' + encodeURIComponent(t.id)); }
+          else ir('lista');
+          return true;
         });
-      }, function (e) { if (e && e.message !== 'sin conexión') $('#nError').textContent = e.message; });
-    };
+      }, function (e) { if (e && e.message !== 'sin conexión' && $('#nError')) $('#nError').textContent = e.message; return false; });
+    }
+    $('#nGuardar').onclick = function () { guardarForm(false); };
+    S.accGuardar = function () { return guardarForm(true); };
     if (!t) setTimeout(function () { $('#nTitulo') && $('#nTitulo').focus(); }, 50);
   }
 
@@ -1660,6 +1780,7 @@
     return String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '') || 'x';
   }
   function modalImprimir() {
+    var enPC = esOrdenador();
     var pref = lsGet('pdfOpciones') || {};
     var critActual = S.f && S.f.agrupar;
     var crit = CRITERIOS_PDF.some(function (c) { return c.id === critActual; }) ? critActual
@@ -1691,8 +1812,11 @@
       var conTareas = marc.filter(function (k) { return cuenta[k]; }).length;
       $('#pdfHojaWrap').hidden = conTareas < 2;
       var bc = $('#pdfCrear');
+      var cuantas = ' (' + n + (n === 1 ? ' tarea)' : ' tareas)');
       bc.disabled = n === 0;
-      bc.textContent = 'Crear PDF (' + n + (n === 1 ? ' tarea)' : ' tareas)');
+      bc.textContent = enPC ? 'Compartir o guardar PDF' : 'Crear PDF' + cuantas;
+      var bi = $('#pdfImprimir');
+      if (bi) { bi.disabled = n === 0; bi.textContent = 'Imprimir' + cuantas; }
     }
     var htmlRadio = function (grupo, items, sel) {
       return '<div class="opciones-pdf" data-grupo="' + grupo + '">' + items.map(function (it) {
@@ -1710,7 +1834,9 @@
       '<div class="segmento tres" id="pdfNotasLineas">' + [1, 2, 3].map(function (n) {
         return '<button type="button" data-lin="' + n + '" class="' + (numLineas === n ? 'activo' : '') + '">' + n + (n === 1 ? ' línea' : ' líneas') + '</button>';
       }).join('') + '</div></div></div>' +
-      '<div class="fila-btns"><button class="btn borde" data-r="0">Cancelar</button><button class="btn" data-r="1" id="pdfCrear">Crear PDF</button></div>',
+      (enPC
+        ? '<div class="btns-salida"><button class="btn" data-r="2" id="pdfImprimir">Imprimir</button><button class="btn sec" data-r="1" id="pdfCrear">Compartir o guardar PDF</button><button class="btn borde" data-r="0">Cancelar</button></div>'
+        : '<div class="fila-btns"><button class="btn borde" data-r="0">Cancelar</button><button class="btn" data-r="1" id="pdfCrear">Crear PDF</button></div>'),
       function (ev, cerrar) {
         var r = ev.target.closest('.opcion-radio');
         if (r) {
@@ -1742,7 +1868,7 @@
           respFuera: respClaves.filter(function (k) { return marc.indexOf(k) < 0; }), hojaPorResp: hojaPorResp });
         cerrar();
         generarPdfTareas(crit, inc, conNotas ? numLineas : 0, {
-          marcados: marc.length === respClaves.length ? null : marc, hoja: hojaPorResp
+          marcados: marc.length === respClaves.length ? null : marc, hoja: hojaPorResp, imprimir: b.dataset.r === '2'
         });
       });
     $('#pdfRespBox').onchange = function () { actualizarResp(); };
@@ -2049,11 +2175,33 @@
         columnas: cols.map(function (c) { return c.header; }), paginas: totalPag, bytes: blob.size
       };
       cargando(false);
-      entregarPdf(blob, nombre);
+      if (opResp.imprimir) imprimirPdf(blob, nombre); else entregarPdf(blob, nombre);
     }).catch(function (e) {
       cargando(false);
       toast((e && e.message) || 'No se pudo crear el PDF.', true);
     });
+  }
+  function esOrdenador() {
+    var ua = navigator.userAgent || '';
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return false;
+    return !(/Macintosh/.test(ua) && navigator.maxTouchPoints > 1); // el iPad se presenta como Mac
+  }
+  /** En el ordenador: abre la ventana de impresión con el PDF, sin descargarlo (D33). */
+  function imprimirPdf(blob, nombre) {
+    var alternativa = function () { descargarPdf(blob, nombre); toast('No se pudo abrir la impresión. PDF descargado: ábrelo e imprímelo.', true); };
+    if (navigator.pdfViewerEnabled === false) return alternativa();
+    var viejo = $('#marcoImprimir');
+    if (viejo) { URL.revokeObjectURL(viejo.src); viejo.remove(); }
+    var m = document.createElement('iframe');
+    m.id = 'marcoImprimir'; m.title = 'Impresión'; m.setAttribute('aria-hidden', 'true');
+    m.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;visibility:hidden';
+    m.onload = function () {
+      setTimeout(function () {
+        try { m.contentWindow.focus(); m.contentWindow.print(); } catch (e) { alternativa(); }
+      }, 300);
+    };
+    m.src = URL.createObjectURL(blob);
+    document.body.appendChild(m);
   }
   function entregarPdf(blob, nombre) {
     try {
@@ -2094,6 +2242,25 @@
   $('#btnRecargar').onclick = function () { recargar(); };
   if ($('#btnImprimir')) $('#btnImprimir').onclick = modalImprimir;
   window.addEventListener('hashchange', pintar);
+  // Casita del panel: avisa si hay cambios sin guardar
+  var casita = $('.volver-panel');
+  if (casita) casita.addEventListener('click', function (e) {
+    if (!haySinGuardar()) return;
+    e.preventDefault();
+    comprobarSalir().then(function (ok) { if (ok) location.href = casita.href; });
+  });
+  // Cerrar o recargar la página: aviso propio del navegador
+  window.addEventListener('beforeunload', function (e) {
+    if (!haySinGuardar()) return;
+    guardarBorrador(); e.preventDefault(); e.returnValue = '';
+  });
+  // Borrador en el móvil mientras se escribe y al pasar a otra app
+  var esperaBorrador = null;
+  ['input', 'change', 'click'].forEach(function (ev) {
+    vista.addEventListener(ev, function () { clearTimeout(esperaBorrador); esperaBorrador = setTimeout(guardarBorrador, 400); });
+  });
+  window.addEventListener('pagehide', guardarBorrador);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) guardarBorrador(); });
   // Al volver a la app: actualizar datos sin borrar lo que se esté escribiendo.
   document.addEventListener('visibilitychange', function () { if (!document.hidden && S.quien && S.datos) recargar(true); });
   avisoConexion();
