@@ -1,5 +1,5 @@
 /**
- * Tareas y mantenimiento – Puente entre la app y Google Sheets (v1.5.1)
+ * Tareas y mantenimiento – Puente entre la app y Google Sheets (v1.6.0)
  * -----------------------------------------------------------------------
  * 1. En Apps Script ▸ ⚙️ Configuración del proyecto ▸ Propiedades del script, añade:
  *      PIN     → el PIN común de la casa (obligatorio; sin él la app no deja entrar)
@@ -16,7 +16,7 @@
 var PIN = '';              // Dejar vacío aquí; configurar en Propiedades del script (clave PIN).
 var HOJA_ID = '';          // Dejar vacío aquí; configurar en Propiedades del script (clave HOJA_ID).
 var ZONA = 'Europe/Madrid';
-var VERSION = '1.5.1.4';
+var VERSION = '1.6.0';
 
 var ESTADOS = ['Pendiente', 'En curso', 'Hecha'];
 var PRIORIDADES = ['Alta', 'Media', 'Baja'];
@@ -41,6 +41,7 @@ var HOJAS = {
   'Proveedores': ['ID', 'Servicio', 'Empresa', 'Contacto', 'Teléfono 1', 'Teléfono 2', 'Email', 'Dirección', 'Web', 'Notas', 'Activo', 'Orden'],
   'Fotos': ['ID', 'Fecha', 'Usuario', 'Archivo ID', 'Nota', 'Tareas', 'Archivada'],
   'Seguimiento': ['ID', 'Tarea ID', 'Fecha', 'Usuario', 'Tipo', 'Texto', 'Fotos'],
+  'Subtareas': ['ID', 'Tarea ID', 'Padre ID', 'Texto', 'Hecha', 'Hecha por', 'Hecha el', 'Orden'],
   'Registro': ['Fecha', 'Quién', 'Acción', 'ID', 'Detalle'],
   'Registro archivo': ['Fecha', 'Quién', 'Acción', 'ID', 'Detalle']
 };
@@ -288,6 +289,7 @@ function atender(pet) {
       case 'hechasAntiguas': return { ok: true, datos: { tareas: hechasAntiguas_() } };
       case 'guardarTarea': return conBloqueo_(function () { return guardarTarea_(d, quien); });
       case 'cambiarEstado': return conBloqueo_(function () { return cambiarEstado_(d.id, d.estado, quien, d); });
+      case 'marcarSubtarea': return conBloqueo_(function () { return marcarSubtarea_(d, quien); });
       case 'borrarTarea': return conBloqueo_(function () { return borrarTarea_(d.id, quien); });
       case 'vistoTarea': return conBloqueo_(function () { return vistoTarea_(d.id, quien); });
       case 'registrarAviso': return conBloqueo_(function () { return registrarAviso_(d, quien); });
@@ -418,7 +420,7 @@ function esHechaAntigua_(t, corte) {
 
 function hechasAntiguas_() {
   var corte = fechaCorteHechas_();
-  return filas_('Tareas').filter(function (t) { return t['ID'] && esHechaAntigua_(t, corte); }).map(mapearTarea_);
+  return conSubtareas_(filas_('Tareas').filter(function (t) { return t['ID'] && esHechaAntigua_(t, corte); }).map(mapearTarea_));
 }
 
 function estado_() {
@@ -439,7 +441,7 @@ function estado_() {
     }).sort(function (a, b) { return a.orden - b.orden || a.nombre.localeCompare(b.nombre); });
   });
   return {
-    tareas: tareas, espacios: listas.espacios, categorias: listas.categorias, responsables: listas.responsables,
+    tareas: conSubtareas_(tareas), espacios: listas.espacios, categorias: listas.categorias, responsables: listas.responsables,
     proveedores: proveedores_(), fotos: fotos_(), seguimiento: seguimiento_(),
     ajustes: { version: VERSION, estados: ESTADOS, prioridades: PRIORIDADES, hechasAntiguas: numAntiguas }
   };
@@ -452,7 +454,7 @@ var NOMBRE_CAMPO_ = {
   titulo: 'el título', descripcion: 'la descripción', categoriaId: 'la categoría',
   espacioId: 'el espacio', lugar: 'el lugar exacto', prioridad: 'la prioridad',
   urgente: 'la urgencia', estado: 'el estado', responsable: 'el responsable',
-  limite: 'la fecha de realización', notas: 'las notas', repetir: 'la repetición'
+  limite: 'la fecha de realización', notas: 'las notas', repetir: 'la repetición', subtareas: 'las subtareas'
 };
 
 function unirY_(arr) {
@@ -617,6 +619,7 @@ function guardarTarea_(d, quien) {
       o['Repetir unidad'] = repEd.unidad;
       misCampos.push('repetir');
     }
+    if (tiene('subtareas')) misCampos.push('subtareas');
 
     var estadoAntes = normalizarEstado_(antes['Estado']) || 'Pendiente';
     var estadoFinal = tiene('estado') ? o['Estado'] : estadoAntes;
@@ -641,6 +644,9 @@ function guardarTarea_(d, quien) {
     escribirFila_('Tareas', fila, o);
     var despues = leerFila_('Tareas', fila);
     guardarHistorialVersion_(id, nuevaVer, quien, ahora, misCampos, frasesCambioTarea_(antes, despues, misCampos));
+
+    // Antes de crear la siguiente revisión, para que nazca con las subtareas ya actualizadas
+    if (tiene('subtareas')) guardarSubtareas_(id, c.subtareas, quien, ahora);
 
     var cambios = cambiosTarea_(antes, despues);
     if (cambios.length) anotar_(id, quien, 'cambio', cambios.join('\n'));
@@ -681,6 +687,7 @@ function guardarTarea_(d, quien) {
   };
   var txtRepN = textoReglaRep_(repN.cada, repN.unidad);
   anadirFila_('Tareas', filaNueva);
+  if (t.subtareas) guardarSubtareas_(nuevoId, t.subtareas, quien, ahora);
   anotar_(nuevoId, quien, 'alta', 'Tarea apuntada' +
     (filaNueva['Responsable'] ? ' · Responsable: ' + filaNueva['Responsable'] : '') +
     (txtRepN ? ' · Repetir ' + txtRepN : ''));
@@ -729,6 +736,7 @@ function crearSiguienteSiRepite_(filaOrigen, quien, ahora) {
     'Siguiente ID': ''
   };
   anadirFila_('Tareas', filaSig);
+  copiarSubtareas_(String(t['ID']), sigId);
 
   var txtSeg = 'Siguiente revisión creada: ' + legibleFechaCorta_(nuevaLimite);
   anotar_(String(t['ID']), quien, 'cambio', txtSeg);
@@ -808,8 +816,138 @@ function borrarTarea_(id, quien) {
   });
   recalcularArchivo_(fotos);
   borrarFilasDonde_('Seguimiento', 'Tarea ID', id);
+  borrarFilasDonde_('Subtareas', 'Tarea ID', id);
   registrar_(quien, 'Borrar tarea', id, antes['Título']);
   return { ok: true, datos: { id: id } };
+}
+
+// =====================================================================
+// SUBTAREAS (v1.6.0): lista de casillas dentro de una tarea, en dos niveles
+// =====================================================================
+var SUB_MAX = 100;        // subtareas por tarea
+var SUB_TEXTO_MAX = 200;
+
+/** Ordena las filas de una tarea (cada principal seguida de las suyas) y calcula el nivel (0 o 1). */
+function ordenarSubtareas_(filas) {
+  var porId = {}, hijas = {}, out = [];
+  var arr = filas.slice().sort(function (a, b) { return (Number(a['Orden']) || 0) - (Number(b['Orden']) || 0); });
+  arr.forEach(function (f) { porId[String(f['ID'])] = f; });
+  var padreDe = function (f) {
+    var p = String(f['Padre ID'] || '');
+    return p && porId[p] && p !== String(f['ID']) && !porId[String(porId[p]['Padre ID'] || '')] ? p : '';
+  };
+  arr.forEach(function (f) { var p = padreDe(f); if (p) (hijas[p] = hijas[p] || []).push(f); });
+  arr.forEach(function (f) {
+    if (padreDe(f)) return;
+    out.push({ f: f, nivel: 0 });
+    (hijas[String(f['ID'])] || []).forEach(function (h) { out.push({ f: h, nivel: 1 }); });
+  });
+  return out.map(function (x) {
+    return { id: String(x.f['ID']), nivel: x.nivel, texto: String(x.f['Texto']), hecha: x.f['Hecha'] === 'Sí',
+             por: String(x.f['Hecha por'] || ''), el: marca_(x.f['Hecha el']) };
+  });
+}
+
+function subtareasDe_(tareaId) {
+  if (!hojaOpt_('Subtareas')) return [];
+  return ordenarSubtareas_(filas_('Subtareas').filter(function (f) { return f['ID'] && String(f['Tarea ID']) === String(tareaId); }));
+}
+
+/** Añade a cada tarea su lista «sub» (una sola lectura de la pestaña). */
+function conSubtareas_(tareas) {
+  var por = {};
+  if (hojaOpt_('Subtareas')) filas_('Subtareas').forEach(function (f) {
+    if (f['ID'] && f['Tarea ID']) (por[String(f['Tarea ID'])] = por[String(f['Tarea ID'])] || []).push(f);
+  });
+  tareas.forEach(function (t) { t.sub = por[t.id] ? ordenarSubtareas_(por[t.id]) : []; });
+  return tareas;
+}
+
+/** Una subtarea con otras dentro está hecha solo cuando lo están todas las suyas. */
+function derivarSubtareas_(lista, quien, ahora) {
+  lista.forEach(function (x, i) {
+    if (x.nivel !== 0 || !lista[i + 1] || lista[i + 1].nivel !== 1) return;
+    var todas = true;
+    for (var j = i + 1; j < lista.length && lista[j].nivel === 1; j++) if (!lista[j].hecha) todas = false;
+    if (x.hecha !== todas) { x.hecha = todas; x.por = todas ? quien : ''; x.el = todas ? ahora : ''; }
+  });
+  return lista;
+}
+
+/** Escribe la lista completa de una tarea: crea las nuevas (sin id) y solo toca las filas que cambian. */
+function escribirSubtareas_(tareaId, lista) {
+  var padre = '';
+  lista.forEach(function (x, i) {
+    if (!x.id) { x.id = nuevoIdEn_('Subtareas', 'U'); x.nueva = true; }
+    if (x.nivel === 0) padre = x.id;
+    var o = { 'ID': x.id, 'Tarea ID': String(tareaId), 'Padre ID': x.nivel === 1 ? padre : '', 'Texto': x.texto,
+              'Hecha': x.hecha ? 'Sí' : 'No', 'Hecha por': x.por || '', 'Hecha el': x.el || '', 'Orden': String(i + 1) };
+    if (x.nueva) { anadirFila_('Subtareas', o); return; }
+    var fila = buscarFila_('Subtareas', 'ID', x.id), a = leerFila_('Subtareas', fila);
+    var igual = Object.keys(o).every(function (k) { return (k === 'Hecha el' ? marca_(a[k]) : String(a[k])) === o[k]; });
+    if (!igual) escribirFila_('Subtareas', fila, o);
+  });
+}
+
+/**
+ * Guarda los cambios de la lista hechos en la app: s.lista (orden, nivel y textos) y s.borradas (ids).
+ * Lo que otra persona haya añadido mientras tanto se conserva; lo que haya borrado no vuelve.
+ */
+function guardarSubtareas_(tareaId, s, quien, ahora) {
+  var lista = [].concat((s && s.lista) || []), borradas = [].concat((s && s.borradas) || []).map(String);
+  if (!lista.length && !borradas.length) return;
+  hoja_('Subtareas');
+  var actuales = subtareasDe_(tareaId), porId = {}, out = [], puestas = {};
+  actuales.forEach(function (x) { porId[x.id] = x; });
+  lista.forEach(function (x) {
+    var id = String(x.id || ''), texto = x.texto == null ? null : texto_(String(x.texto).replace(/\s+/g, ' '), SUB_TEXTO_MAX);
+    var nivel = Number(x.nivel) === 1 && out.length ? 1 : 0;
+    if (id) {
+      var a = porId[id];
+      if (!a || puestas[id] || borradas.indexOf(id) >= 0) return;
+      puestas[id] = true;
+      out.push({ id: id, nivel: nivel, texto: texto || a.texto, hecha: a.hecha, por: a.por, el: a.el });
+    } else if (texto) {
+      out.push({ id: '', nivel: nivel, texto: texto, hecha: !!x.hecha, por: x.hecha ? quien : '', el: x.hecha ? ahora : '' });
+    }
+  });
+  // Añadidas por otra persona: detrás de las de su grupo, o al final
+  var padre = '';
+  actuales.forEach(function (a) {
+    if (a.nivel === 0) padre = a.id;
+    if (puestas[a.id] || borradas.indexOf(a.id) >= 0) return;
+    var n = { id: a.id, nivel: 0, texto: a.texto, hecha: a.hecha, por: a.por, el: a.el }, pos = -1;
+    if (a.nivel === 1) out.forEach(function (o, i) { if (o.id === padre && o.nivel === 0) pos = i; });
+    if (pos < 0) { out.push(n); return; }
+    n.nivel = 1; pos++;
+    while (pos < out.length && out[pos].nivel === 1) pos++;
+    out.splice(pos, 0, n);
+  });
+  if (out.length > SUB_MAX) throw new Error('Una tarea puede tener como máximo ' + SUB_MAX + ' subtareas.');
+  borradas.forEach(function (id) { if (porId[id]) borrarFila_('Subtareas', buscarFila_('Subtareas', 'ID', id)); });
+  escribirSubtareas_(tareaId, derivarSubtareas_(out, quien, ahora));
+}
+
+/** Marca o desmarca una casilla al instante. La principal arrastra a las suyas. No cambia la versión de la tarea. */
+function marcarSubtarea_(d, quien) {
+  var fila = buscarFila_('Subtareas', 'ID', d.id);
+  if (!fila) throw new Error('Esa subtarea ya no existe (¿la borró otra persona?).');
+  var tareaId = String(leerFila_('Subtareas', fila)['Tarea ID']), ahora = ahora_(), hecha = !!d.hecha;
+  var lista = subtareasDe_(tareaId), dentro = false;
+  lista.forEach(function (x) {
+    var toca = x.id === String(d.id);
+    if (x.nivel === 0) dentro = toca;
+    if ((toca || (dentro && x.nivel === 1)) && x.hecha !== hecha) { x.hecha = hecha; x.por = hecha ? quien : ''; x.el = hecha ? ahora : ''; }
+  });
+  derivarSubtareas_(lista, quien, ahora);
+  escribirSubtareas_(tareaId, lista);
+  return { ok: true, datos: { tareaId: tareaId, sub: subtareasDe_(tareaId) } };
+}
+
+/** La siguiente revisión de una tarea que se repite nace con las mismas subtareas, sin marcar. */
+function copiarSubtareas_(deId, aId) {
+  var l = subtareasDe_(deId).map(function (x) { return { id: '', nivel: x.nivel, texto: x.texto, hecha: false }; });
+  if (l.length) escribirSubtareas_(aId, l);
 }
 
 // =====================================================================
