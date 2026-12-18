@@ -399,3 +399,20 @@ details.dia ul { list-style: none; margin: 0 0 10px 6px; padding: 0 0 0 12px; bo
 .pie-cambios .error-txt { flex: 1 0 100%; margin: 0; }
 .pie-cambios .error-txt:empty { display: none; }
 .btns-salida { display: flex; flex-direction: column; gap: 10px; }
+/* D34: subtareas */
+.etiqueta.prog { background: var(--ok-suave); color: #14532F; }
+.sub-lista { list-style: none; margin: 0 0 10px; padding: 0; }
+.sub-fila { border-bottom: 1px solid var(--linea); }
+.sub-fila.n1 { margin-left: 30px; }
+.sub-linea { display: flex; align-items: flex-start; }
+.sub-caja { flex: none; display: grid; place-items: center; width: 40px; height: 44px; margin-left: -8px; cursor: pointer; }
+.sub-caja input { width: 22px; height: 22px; margin: 0; accent-color: var(--ok); }
+.sub-fila textarea { flex: 1; min-width: 0; border: 0; background: none; resize: none; overflow: hidden; font: inherit; font-size: 16px; line-height: 22px; color: var(--texto); padding: 11px 4px; border-radius: 8px; scroll-margin-bottom: 150px; }
+.sub-fila textarea:focus { outline: none; background: #FAF7F4; }
+.sub-fila.hecha textarea { color: var(--texto-2); text-decoration: line-through; }
+.sub-acc { display: none; gap: 6px; padding: 2px 0 10px 32px; flex-wrap: wrap; }
+.sub-fila.activa .sub-acc { display: flex; }
+.sub-acc button { min-width: 40px; min-height: 38px; padding: 4px 10px; border: 1.5px solid var(--linea); border-radius: 10px; background: #fff; color: var(--texto); font-size: 14px; font-weight: 600; }
+.sub-acc button:disabled { opacity: .35; }
+.sub-acc button[data-op="borrar"] { color: var(--error); margin-left: auto; }
+.sub-acc svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; vertical-align: middle; }

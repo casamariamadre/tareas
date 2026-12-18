@@ -3,13 +3,14 @@
   'use strict';
   var C = window.CONFIG || {};
   var DEMO = !C.API_URL;
-  var VERSION = '1.5.1.5';
+  var VERSION = '1.6.0';
   var S = { pin: null, quien: null, datos: null, sinConexion: false,
             f: { estado: 'abiertas', cat: '', esp: '', resp: '', agrupar: 'importancia', texto: '', soloUrg: false, soloVenc: false },
             gruposLista: {}, detEdit: null, textoHechas: '', hechasAntiguas: null,
             prov: { texto: '', inactivos: false, abiertos: {} },
             fotosF: 'sin', seg: {}, borrador: {}, nuevasFotos: [], driveNoVa: false,
-            accGuardar: null, leerNueva: null, baseNueva: '', nuevaRec: null, borradorOfrecido: false, borradorMio: false };
+            accGuardar: null, leerNueva: null, baseNueva: '', nuevaRec: null, borradorOfrecido: false, borradorMio: false,
+            colaSub: Promise.resolve(), marcando: 0 };
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
   var vista = $('#vista');
@@ -188,9 +189,9 @@
       })
       .then(function () { cargando(false); });
   }
-  function guardar(accion, datos, msg) {
+  function guardar(accion, datos, msg, sinVelo) {
     if (S.sinConexion) { toast('Sin conexión: no se pueden guardar cambios ahora.', true); return Promise.reject(new Error('sin conexión')); }
-    cargando(true);
+    if (!sinVelo) cargando(true);
     return api(accion, datos).then(function (d) { if (msg) toast(msg); return d; })
       .catch(function (e) {
         if (e.codigo === 'CLAVE' || e.codigo === 'PERSONA' || e.codigo === 'BLOQUEO') {
@@ -201,7 +202,7 @@
         if (e.codigo !== 'EN_USO' && e.codigo !== 'TAREAS_ABIERTAS') toast(e.message, true);
         throw e;
       })
-      .then(function (d) { cargando(false); return d; }, function (e) { cargando(false); throw e; });
+      .then(function (d) { if (!sinVelo) cargando(false); return d; }, function (e) { if (!sinVelo) cargando(false); throw e; });
   }
 
   // ---------------- Datos derivados ----------------
@@ -420,6 +421,11 @@
     var h;
     if (b.tipo === 'nueva') { S.nuevaRec = { v: b.v, fotos: b.fotos || [] }; h = '#/nueva'; }
     else {
+      if (b.v) { // las casillas, como estén ahora en la hoja
+        b.base.sub = b.base.sub || []; b.v.sub = b.v.sub || [];
+        var guardadas = (tarea(b.id) || {}).sub;
+        ponerMarcas(b.base.sub, guardadas); ponerMarcas(b.v.sub, guardadas); derivarSub(b.v.sub);
+      }
       S.detEdit = b.v ? { id: b.id, base: b.base, v: b.v, campo: null, sucio: true } : null;
       if (b.avance) S.borrador[b.id] = b.avance;
       h = '#/tarea/' + encodeURIComponent(b.id);
@@ -546,6 +552,7 @@
     if (t.estado === 'Hecha' && t.hechaEl) e += '<span class="etiqueta fecha">' + legible(String(t.hechaEl).slice(0, 10)) + '</span>';
     var tr = textoRepeticion(t.repetirCada, t.repetirUnidad);
     if (tr) e += '<span class="etiqueta rep">' + esc(tr) + '</span>';
+    if (t.sub && t.sub.length) e += '<span class="etiqueta prog">☑ ' + progresoSub(t.sub) + '</span>';
     var nf = fotosDe(t.id).length;
     if (nf) e += '<span class="etiqueta foto">' + nf + ' foto' + (nf === 1 ? '' : 's') + '</span>';
     return e ? '<div class="etiquetas">' + e + '</div>' : '';
@@ -728,6 +735,138 @@
     enlazarTarjetas();
   }
 
+  // ---------------- Subtareas (D34): casillas en dos niveles ----------------
+  // Cada lista es plana: { id, nivel: 0|1, texto, hecha }. Las de nivel 1 cuelgan de la de nivel 0 anterior. Las nuevas no tienen id.
+  var SUB_MAX = 100;
+  function progresoSub(l) { return l.filter(function (x) { return x.hecha; }).length + ' de ' + l.length; }
+  function limpiarSub(l) { // sin líneas vacías; si se vacía una principal, las suyas suben de nivel
+    var out = [], huerfanas = false;
+    (l || []).forEach(function (x) {
+      var tx = String(x.texto || '').replace(/\s+/g, ' ').trim();
+      if (x.nivel === 0) huerfanas = !tx;
+      if (tx) out.push({ id: x.id || '', nivel: huerfanas || !out.length ? 0 : x.nivel, texto: tx, hecha: !!x.hecha });
+    });
+    return out;
+  }
+  function firmaSub(l) { return JSON.stringify(limpiarSub(l).map(function (x) { return [x.id, x.nivel, x.texto]; })); }
+  function envioSub(base, l) {
+    var antes = {}, quedan = {};
+    (base || []).forEach(function (x) { antes[x.id] = x; });
+    var lista = limpiarSub(l).map(function (x) {
+      if (!x.id) return { nivel: x.nivel, texto: x.texto, hecha: x.hecha };
+      quedan[x.id] = true;
+      var o = { id: x.id, nivel: x.nivel };
+      if (!antes[x.id] || antes[x.id].texto !== x.texto) o.texto = x.texto;
+      return o;
+    });
+    return { lista: lista, borradas: Object.keys(antes).filter(function (id) { return !quedan[id]; }) };
+  }
+  function derivarSub(l) {
+    l.forEach(function (x, i) {
+      if (x.nivel !== 0 || !l[i + 1] || l[i + 1].nivel !== 1) return;
+      var todas = true;
+      for (var j = i + 1; j < l.length && l[j].nivel === 1; j++) if (!l[j].hecha) todas = false;
+      x.hecha = todas;
+    });
+  }
+  function finGrupo(l, i) { var j = i + 1; if (l[i].nivel === 0) while (j < l.length && l[j].nivel === 1) j++; return j; }
+  /** Dibuja y hace editable la lista L dentro de cont. cambio(): al editar. marcar(x): al tocar una casilla. */
+  function montarSub(cont, L, cambio, marcar) {
+    var activa = -1;
+    function alto(a) { a.style.height = 'auto'; a.style.height = a.scrollHeight + 'px'; }
+    function contador() {
+      var l = L.filter(function (x) { return String(x.texto || '').trim(); });
+      var c = $('.sub-cuenta', cont); c.textContent = progresoSub(l); c.hidden = !l.length;
+    }
+    function casillas() {
+      $$('.sub-fila', cont).forEach(function (f) { var x = L[+f.dataset.i]; $('input', f).checked = x.hecha; f.classList.toggle('hecha', x.hecha); });
+      contador();
+    }
+    function activar(i) { activa = i; $$('.sub-fila', cont).forEach(function (f) { f.classList.toggle('activa', +f.dataset.i === i); }); }
+    function dibujar(foco, pos) {
+      if (L[0]) L[0].nivel = 0;
+      cont.innerHTML = '<h2 class="con-num">Subtareas<small class="sub-cuenta"></small></h2>' +
+        (L.length ? '<ul class="sub-lista">' + L.map(function (x, i) {
+          var b = function (op, txt, et, no) { return '<button type="button" data-op="' + op + '" aria-label="' + et + '" title="' + et + '"' + (no ? ' disabled' : '') + '>' + txt + '</button>'; };
+          var g = finGrupo(L, i);
+          return '<li class="sub-fila n' + x.nivel + (x.hecha ? ' hecha' : '') + (i === activa ? ' activa' : '') + '" data-i="' + i + '">' +
+            '<div class="sub-linea"><label class="sub-caja"><input type="checkbox"' + (x.hecha ? ' checked' : '') + ' aria-label="Hecha"></label>' +
+            '<textarea rows="1" maxlength="200" aria-label="Subtarea" placeholder="Escribe y pulsa Intro">' + esc(x.texto) + '</textarea></div>' +
+            '<div class="sub-acc">' + b('subir', '↑', 'Subir', x.nivel ? !L[i - 1].nivel : i === 0) + b('bajar', '↓', 'Bajar', x.nivel ? !(L[i + 1] && L[i + 1].nivel) : g >= L.length) +
+            (x.nivel ? b('sacar', '← Sacar', 'Sacar al nivel principal') : b('meter', '→ Meter dentro', 'Meter dentro de la anterior', i === 0 || g > i + 1)) +
+            b('borrar', ICO.borrar, 'Borrar subtarea') + '</div></li>';
+        }).join('') + '</ul>' : '<p class="sub" style="margin:0 0 10px">Divide la tarea en pasos sencillos.</p>') +
+        '<button type="button" class="btn borde sub-nueva">+ Añadir subtarea</button>';
+      contador();
+      $$('.sub-fila', cont).forEach(function (f) {
+        var i = +f.dataset.i, x = L[i], a = $('textarea', f);
+        alto(a);
+        a.onfocus = function () { if (activa !== i) activar(i); };
+        a.oninput = function () {
+          if (a.value.indexOf('\n') < 0) { x.texto = a.value; alto(a); contador(); cambio(); return; }
+          // Intro (o varias líneas pegadas): cada línea, una subtarea
+          var partes = a.value.split('\n').map(function (t) { return t.trim().slice(0, 200); });
+          if (!partes.join('')) { // Intro en una línea vacía: sale al nivel principal
+            x.texto = ''; if (x.nivel) return operar('sacar', i);
+            a.value = ''; return;
+          }
+          partes = partes.filter(function (t, k) { return t || k === 0 || k === partes.length - 1; });
+          x.texto = partes[0];
+          var en = x.nivel ? i + 1 : finGrupo(L, i), n = Math.max(0, Math.min(partes.length - 1, SUB_MAX - L.length));
+          if (!n) toast('Como máximo ' + SUB_MAX + ' subtareas por tarea.', true);
+          partes.slice(1, 1 + n).forEach(function (t, k) { L.splice(en + k, 0, { id: '', nivel: x.nivel, texto: t, hecha: false }); });
+          derivarSub(L); activa = n ? en + n - 1 : i; dibujar(activa, partes.length > 2 ? null : 0); cambio();
+        };
+        a.onkeydown = function (e) {
+          if (e.key === 'Backspace' && !a.value && L.length > 1) { e.preventDefault(); operar('borrar', i, Math.max(0, i - 1)); }
+        };
+        $('input', f).onchange = function () {
+          var antes = L.map(function (y) { return y.hecha; }), on = this.checked;
+          for (var j = i; j < finGrupo(L, i); j++) L[j].hecha = on;
+          derivarSub(L); casillas();
+          marcar(x, on, function () { L.forEach(function (y, k) { y.hecha = antes[k]; }); casillas(); });
+        };
+        $$('[data-op]', f).forEach(function (b) { b.onclick = function () { operar(b.dataset.op, i); }; });
+      });
+      $('.sub-nueva', cont).onclick = function () {
+        if (L.length >= SUB_MAX) { toast('Como máximo ' + SUB_MAX + ' subtareas por tarea.', true); return; }
+        var u = L[L.length - 1];
+        if (!u || String(u.texto).trim()) L.push({ id: '', nivel: 0, texto: '', hecha: false });
+        activa = L.length - 1; derivarSub(L); dibujar(activa); cambio();
+      };
+      if (foco != null && L[foco]) {
+        var ta = $$('textarea', cont)[foco]; ta.focus();
+        var pf = pos == null ? ta.value.length : pos; ta.setSelectionRange(pf, pf);
+      }
+    }
+    function operar(op, i, foco) {
+      var fin = finGrupo(L, i), g, en = i;
+      if (op === 'borrar') {
+        for (var j = i + 1; j < fin; j++) L[j].nivel = 0; // las que tenía dentro no se pierden
+        L.splice(i, 1); en = foco == null ? -1 : foco;
+      } else if (op === 'meter') L[i].nivel = 1;
+      else if (op === 'sacar') {
+        for (en = i + 1; en < L.length && L[en].nivel === 1;) en++;
+        g = L.splice(i, 1)[0]; g.nivel = 0; en--; L.splice(en, 0, g);
+      } else if (op === 'subir') {
+        en = i - 1; if (!L[i].nivel) while (L[en].nivel) en--;
+        g = L.splice(i, fin - i); L.splice.apply(L, [en, 0].concat(g));
+      } else if (op === 'bajar') {
+        en = i + (finGrupo(L, fin) - fin);
+        g = L.splice(i, fin - i); L.splice.apply(L, [en, 0].concat(g));
+      }
+      activa = en; derivarSub(L); dibujar(op === 'borrar' && foco == null ? null : en); cambio();
+    }
+    dibujar();
+    return { casillas: casillas };
+  }
+  /** Copia en la lista l las casillas que hay guardadas en la hoja. */
+  function ponerMarcas(l, guardadas) {
+    var m = {}; (guardadas || []).forEach(function (x) { m[x.id] = x.hecha; });
+    (l || []).forEach(function (x) { if (x.id && m[x.id] !== undefined) x.hecha = m[x.id]; });
+  }
+  function copiaTarea(t) { var c = JSON.parse(JSON.stringify(t)); c.sub = c.sub || []; return c; }
+
   // ---------------- Detalle (vista única editable, D25 + control de versión v1.5.0) ----------------
   function cambiosDeEdicion(orig, bor) {
     var c = {};
@@ -739,6 +878,7 @@
     var rBorU = String(bor.repetirUnidad || ''), rBorC = rBorU ? (Math.floor(Number(bor.repetirCada) || 0)) : 0;
     if (rBorC < 1) { rBorC = 0; rBorU = ''; }
     if (rOrigC !== rBorC || rOrigU !== rBorU) { c.repetirCada = rBorC; c.repetirUnidad = rBorU; }
+    if (bor.sub && firmaSub(orig.sub) !== firmaSub(bor.sub)) c.subtareas = envioSub(orig.sub, bor.sub);
     return c;
   }
   function diferenciasTarea(orig, bor) {
@@ -771,7 +911,7 @@
       api('vistoTarea', { id: t.id }).catch(function () {});
     }
     if (!S.detEdit || S.detEdit.id !== t.id || (!S.detEdit.sucio && !S.detEdit.campo)) {
-      S.detEdit = { id: t.id, base: JSON.parse(JSON.stringify(t)), v: JSON.parse(JSON.stringify(t)), campo: (S.detEdit && S.detEdit.id === t.id) ? S.detEdit.campo : null, sucio: false };
+      S.detEdit = { id: t.id, base: copiaTarea(t), v: copiaTarea(t), campo: (S.detEdit && S.detEdit.id === t.id) ? S.detEdit.campo : null, sucio: false };
     }
     var ed = S.detEdit, v = ed.v, campo = ed.campo;
     ed.sucio = diferenciasTarea(ed.base, v);
@@ -846,6 +986,7 @@
       '</div>' +
       (mostrarWa(t) ? '<div style="margin-top:12px" id="dBloqueWa"' + (ed.sucio ? ' hidden' : '') + '>' + htmlBloqueWa(t) + '</div>' : '') +
       '</div>' +
+      '<div class="tarjeta" id="dSub"></div>' +
       '<div class="tarjeta estado-rapido"><h2>Estado</h2><div class="segmento tres" id="dEstado">' +
       ESTADOS.map(function (e) { return '<button data-e="' + e + '" class="e-' + claseEstado(e) + (v.estado === e ? ' activo' : '') + '">' + e + '</button>'; }).join('') +
       '</div></div>' +
@@ -868,6 +1009,41 @@
         var bg = $('#dGuardar'); if (bg) bg.textContent = textoBotonGuardar(numCambiosTarea(ed.base, v));
       }
       var wa = $('#dBloqueWa'); if (wa) wa.hidden = ed.sucio;
+    }
+
+    // Subtareas: la casilla se guarda al instante; el resto se acumula
+    var subVista = montarSub($('#dSub'), v.sub, function () { actualizarBarraCambios(); $('#dEtiquetas').innerHTML = etiquetas(conSubLimpia(v), false); }, function (x, on, deshacer) {
+      $('#dEtiquetas').innerHTML = etiquetas(conSubLimpia(v), false);
+      if (!x.id) { // aún sin guardar: se guardará con los demás cambios, salvo las que ya estén en la hoja
+        guardarBorrador(); if (on) ofrecerHecha(); return;
+      }
+      S.marcando++;
+      S.colaSub = S.colaSub.then(function () {
+        return guardar('marcarSubtarea', { id: x.id, hecha: on }, null, true);
+      }).then(function (d) {
+        S.marcando--;
+        if (Array.isArray(S.hechasAntiguas)) S.hechasAntiguas.forEach(function (h) { if (h.id === d.tareaId) h.sub = d.sub; });
+        var act = tarea(d.tareaId); if (act) act.sub = d.sub;
+        if (S.marcando || !S.detEdit || S.detEdit.id !== t.id) return;
+        [S.detEdit.base.sub, S.detEdit.v.sub].forEach(function (l) { ponerMarcas(l, d.sub); });
+        derivarSub(S.detEdit.v.sub);
+        if (S.detEdit !== ed || !$('#dSub')) return;
+        subVista.casillas(); $('#dEtiquetas').innerHTML = etiquetas(conSubLimpia(v), false);
+        if (on) ofrecerHecha();
+      }, function () {
+        S.marcando--;
+        if (S.detEdit === ed && $('#dSub')) { deshacer(); $('#dEtiquetas').innerHTML = etiquetas(conSubLimpia(v), false); }
+      });
+    });
+    function conSubLimpia(x) { var c = Object.assign({}, x); c.sub = limpiarSub(x.sub); return c; }
+    function ofrecerHecha() {
+      var l = limpiarSub(v.sub);
+      if (v.estado === 'Hecha' || !l.length || l.some(function (x) { return !x.hecha; }) || !$('#modal').hidden || rutaPintada().id !== t.id) return;
+      confirmar('Todas las subtareas están hechas. ¿Marcar también la tarea como <b>Hecha</b>?' + (ed.sucio ? ' Se guardarán a la vez los demás cambios.' : ''), 'Marcar Hecha').then(function (ok) {
+        if (!ok || S.detEdit !== ed) return;
+        v.estado = 'Hecha'; ed.sucio = true;
+        guardarFicha(false);
+      });
     }
 
     function recogerCampoActivo() {
@@ -1012,7 +1188,7 @@
       var cambios = cambiosDeEdicion(baseEnvio, v);
       var respAntes = baseEnvio.responsable || '';
       var pedirWa = !!(cambios.responsable && v.responsable && v.responsable !== S.quien && v.responsable !== respAntes);
-      return guardar('guardarTarea', { id: t.id, version: baseEnvio.version, cambios: cambios, base: baseEnvio }, null).then(function (d) {
+      return S.colaSub.then(function () { return guardar('guardarTarea', { id: t.id, version: baseEnvio.version, cambios: cambios, base: baseEnvio }, null); }).then(function (d) {
         S.detEdit = null;
         guardarBorrador();
         if (!saliendo) pintarDetalle(t.id);
@@ -1045,9 +1221,15 @@
     $('#dEstado').onclick = function (e) {
       var b = e.target.closest('button'); if (!b || b.dataset.e === v.estado) return;
       recogerCampoActivo();
-      v.estado = b.dataset.e;
-      ed.sucio = diferenciasTarea(ed.base, v);
-      pintarDetalle(t.id);
+      var nuevoEst = b.dataset.e, faltan = limpiarSub(v.sub).filter(function (x) { return !x.hecha; }).length;
+      (nuevoEst === 'Hecha' && faltan
+        ? confirmar((faltan === 1 ? 'Queda <b>1 subtarea</b> sin hacer.' : 'Quedan <b>' + faltan + ' subtareas</b> sin hacer.') + ' ¿Marcar la tarea como Hecha de todos modos?', 'Marcar Hecha')
+        : Promise.resolve(true)).then(function (ok) {
+        if (!ok || S.detEdit !== ed) return;
+        v.estado = nuevoEst;
+        ed.sucio = diferenciasTarea(ed.base, v);
+        pintarDetalle(t.id);
+      });
     };
     enlazarSelectorFotosTarea(t);
     enlazarSeguimiento(t);
@@ -1388,10 +1570,12 @@
       '<label class="campo"><span>Descripción</span><textarea class="entrada" id="nDesc" maxlength="2000" placeholder="Detalles, medidas, material necesario…">' + esc(v.descripcion) + '</textarea></label>' +
       (t ? '<label class="campo"><span>Notas</span><textarea class="entrada" id="nNotas" maxlength="2000" placeholder="Ej.: Llamado al fontanero el lunes">' + esc(v.notas) + '</textarea></label>' : '') +
       '<p class="error-txt" id="nError"></p></div>' +
-      (!t ? '<div class="tarjeta" id="nFotosCont"></div>' : '') +
+      (!t ? '<div class="tarjeta" id="nSub"></div><div class="tarjeta" id="nFotosCont"></div>' : '') +
       '<div class="pie-form"><button class="btn borde" id="nCancelar">Cancelar</button><button class="btn" id="nGuardar">' + (t ? 'Guardar cambios' : 'Apuntar') + '</button></div>';
     enlazarVolver();
-    if (!t) pintarFotosFormNueva();
+    v.sub = [];
+    function montarSubNueva() { montarSub($('#nSub'), v.sub, function () {}, function () {}); }
+    if (!t) { montarSubNueva(); pintarFotosFormNueva(); }
     function actualizarAyudaNueva() {
       var lim = $('#nLimite') ? $('#nLimite').value : '';
       var u = $('#nRepUnidad') ? $('#nRepUnidad').value : '';
@@ -1423,7 +1607,7 @@
         var u = $('#nRepUnidad').value;
         return { titulo: $('#nTitulo').value.trim(), espacioId: $('#nEsp').value, categoriaId: $('#nCat').value, lugar: $('#nLugar').value.trim(),
                  prioridad: v.prioridad, urgente: !!v.urgente, responsable: $('#nResp').value, limite: $('#nLimite').value,
-                 repetirUnidad: u, repetirCada: u ? $('#nRepCada').value : '', descripcion: $('#nDesc').value.trim() };
+                 repetirUnidad: u, repetirCada: u ? $('#nRepCada').value : '', descripcion: $('#nDesc').value.trim(), sub: limpiarSub(v.sub) };
       };
       S.baseNueva = JSON.stringify(S.leerNueva());
       if (S.nuevaRec) {
@@ -1433,6 +1617,7 @@
         $('#nRepUnidad').value = rec.repetirUnidad; $('#nRepCada').value = rec.repetirCada;
         v.prioridad = rec.prioridad; v.urgente = rec.urgente; $('#nUrg').checked = rec.urgente; $('#nUrgL').classList.toggle('on', rec.urgente);
         $$('#nPrio button').forEach(function (x) { x.classList.toggle('activo', x.dataset.p === v.prioridad); });
+        v.sub = rec.sub || []; montarSubNueva();
         cambioFecha(); pintarFotosFormNueva();
       }
     }
@@ -1448,6 +1633,7 @@
       v.repetirUnidad = uRep || '';
       v.repetirCada = uRep ? (cRep >= 1 ? cRep : 1) : 0;
       if ($('#nNotas')) v.notas = $('#nNotas').value.trim();
+      if (!t) v.subtareas = envioSub([], v.sub);
       var pedirWa = !!(v.responsable && v.responsable !== S.quien && v.responsable !== respAntes);
       var fotosAsig = (!t && S.nuevasFotos && S.nuevasFotos.length) ? S.nuevasFotos.slice() : [];
       return guardar('guardarTarea', { tarea: v }, t ? 'Cambios guardados' : 'Apuntada').then(function (d) {
@@ -1788,6 +1974,7 @@
     var inc = INCLUIR_PDF.some(function (i) { return i.id === pref.incluir; }) ? pref.incluir : 'pendientes';
     var conNotas = !!pref.notas;
     var numLineas = [1, 2, 3].indexOf(Number(pref.lineas)) >= 0 ? Number(pref.lineas) : 2;
+    var conSub = pref.subtareas !== false; // marcada la primera vez; después, lo último elegido
     var respClaves = opcionesRespPdf();
     var respFuera = Array.isArray(pref.respFuera) ? pref.respFuera : []; // se guardan las desmarcadas: quien sea nuevo sale marcado
     var hojaPorResp = pref.hojaPorResp !== false;
@@ -1829,6 +2016,7 @@
       '<label class="campo"><span>Organizar por</span></label>' + htmlRadio('criterio', CRITERIOS_PDF, crit) +
       '<label class="campo"><span>Qué incluir</span></label>' + htmlRadio('incluir', INCLUIR_PDF, inc) +
       htmlResp +
+      '<div class="notas-pdf-box"><label class="check"><input type="checkbox" id="pdfSub"' + (conSub ? ' checked' : '') + '> Incluir subtareas</label></div>' +
       '<div class="notas-pdf-box"><label class="check"><input type="checkbox" id="pdfNotas"' + (conNotas ? ' checked' : '') + '> Espacio para notas a mano</label>' +
       '<div class="notas-pdf-lineas" id="pdfNotasLineasWrap"' + (conNotas ? '' : ' hidden') + '><span>Líneas por tarea</span>' +
       '<div class="segmento tres" id="pdfNotasLineas">' + [1, 2, 3].map(function (n) {
@@ -1863,12 +2051,12 @@
         if (b.dataset.r === '0') return cerrar();
         if (b.disabled) return;
         var marc = marcadosResp();
-        hojaPorResp = $('#pdfHoja').checked;
-        lsSet('pdfOpciones', { criterio: crit, incluir: inc, notas: conNotas, lineas: numLineas,
+        hojaPorResp = $('#pdfHoja').checked; conSub = $('#pdfSub').checked;
+        lsSet('pdfOpciones', { criterio: crit, incluir: inc, notas: conNotas, lineas: numLineas, subtareas: conSub,
           respFuera: respClaves.filter(function (k) { return marc.indexOf(k) < 0; }), hojaPorResp: hojaPorResp });
         cerrar();
         generarPdfTareas(crit, inc, conNotas ? numLineas : 0, {
-          marcados: marc.length === respClaves.length ? null : marc, hoja: hojaPorResp, imprimir: b.dataset.r === '2'
+          marcados: marc.length === respClaves.length ? null : marc, hoja: hojaPorResp, imprimir: b.dataset.r === '2', subtareas: conSub
         });
       });
     $('#pdfRespBox').onchange = function () { actualizarResp(); };
@@ -2030,7 +2218,7 @@
       var secciones = porHojas ? respEnSel.map(function (k) {
         return { clave: k, titulo: nombreRespPdf(k), items: seleccion.filter(function (t) { return claveRespPdf(t) === k; }) };
       }) : [{ clave: null, items: seleccion }];
-      var grupos = [];
+      var grupos = [], numSubPdf = 0;
       secciones.forEach(function (sec, iSec) {
         if (sec.clave !== null && iSec > 0) { doc.addPage(); y = M + 2; }
         var gruposSec = agruparParaPdf(sec.items, criterio);
@@ -2051,15 +2239,17 @@
         doc.text(g.titulo + ' (' + g.items.length + ')', M, y + 4);
         y += 6;
 
-        var body = g.items.map(function (t) {
+        var body = [];
+        g.items.forEach(function (t) {
           var cat = (criterio !== 'categoria' && nombreCategoria(t)) ? nombreCategoria(t) : '';
           var det = [cat, t.descripcion, t.notas].filter(Boolean).join(' · ');
           var prefUrg = (criterio === 'importancia' && t.urgente) ? 'URGENTE · ' : '';
           var tit = prefUrg + t.titulo + (det ? '\n' + det : '');
           var lug = criterio === 'espacio' ? (t.lugar || '—') : (textoLugar(t) || '—');
           var lim = t.limite ? legible(t.limite) + (vencida(t) ? ' (atrasada)' : '') : '—';
-          return {
-            _t: t,
+          var subs = opResp.subtareas ? (t.sub || []) : [];
+          body.push({
+            _t: t, _sigue: subs.length > 0,
             chk: '',
             tarea: tit,
             lugar: lug,
@@ -2067,7 +2257,13 @@
             importancia: textoImportanciaPdf(t),
             estado: t.estado || 'Pendiente',
             limite: lim
-          };
+          });
+          // Cada subtarea, en su propia fila debajo de la tarea, con su casilla
+          subs.forEach(function (x, i) {
+            numSubPdf++;
+            body.push({ _t: t, _s: x, _sigue: i < subs.length - 1, chk: '',
+              tarea: { content: x.texto, colSpan: cols.length - 1, styles: { fontSize: 8.5, valign: 'top' } } });
+          });
         });
 
         doc.autoTable({
@@ -2096,6 +2292,12 @@
             limite: { cellWidth: 23 }
           },
           didParseCell: function (data) {
+            var fila = data.row.raw;
+            if (data.section === 'body' && fila && (fila._s || fila._sigue)) {
+              data.cell.styles.cellPadding = { top: fila._s ? 1.1 : 2.2, right: 2, left: fila._s && data.column.dataKey === 'tarea' ? 7.5 + fila._s.nivel * 6 : 2,
+                bottom: fila._sigue ? 1.1 : 2.2 + extraNota };
+              if (fila._s) { if (fila._s.hecha) data.cell.styles.textColor = GRIS; return; }
+            }
             if (data.section === 'body' && data.column.dataKey === 'importancia') {
               var t = data.row.raw._t;
               data.cell.styles.textColor = colorImportanciaPdf(t);
@@ -2128,14 +2330,26 @@
               }
             } else if (data.section === 'body') {
               doc.setDrawColor(LINEA[0], LINEA[1], LINEA[2]); doc.setLineWidth(0.2);
-              if (nLin > 0) {
+              if (data.row.raw._s && data.column.dataKey === 'tarea') {
+                var ss = 2.9, sx = c.x + 2.6 + data.row.raw._s.nivel * 6, sy = c.y + 1.35;
+                doc.setDrawColor(GRANATE[0], GRANATE[1], GRANATE[2]); doc.setLineWidth(0.3);
+                doc.rect(sx, sy, ss, ss);
+                if (data.row.raw._s.hecha) {
+                  doc.setLineWidth(0.45);
+                  doc.line(sx + 0.5, sy + ss * 0.55, sx + ss * 0.42, sy + ss - 0.5);
+                  doc.line(sx + ss * 0.42, sy + ss - 0.5, sx + ss - 0.4, sy + 0.5);
+                }
+                doc.setDrawColor(LINEA[0], LINEA[1], LINEA[2]); doc.setLineWidth(0.2);
+              }
+              var ultima = !data.row.raw._sigue; // la raya y las notas van tras la última subtarea
+              if (nLin > 0 && ultima) {
                 for (var li = 1; li < nLin; li++) {
                   var ly = c.y + c.height - (nLin - li) * altoLineaNota;
                   doc.line(c.x, ly, c.x + c.width, ly);
                 }
               }
-              doc.line(c.x, c.y + c.height, c.x + c.width, c.y + c.height);
-              if (data.column.dataKey === 'chk') {
+              if (ultima) doc.line(c.x, c.y + c.height, c.x + c.width, c.y + c.height);
+              if (data.column.dataKey === 'chk' && !data.row.raw._s) {
                 var s = 3.8, cx = c.x + (c.width - s) / 2;
                 var cy = nLin > 0 ? (c.y + 2.4) : (c.y + (c.height - s) / 2);
                 var hecha = (data.row.raw._t.estado === 'Hecha');
@@ -2170,7 +2384,7 @@
       var blob = doc.output('blob');
       window.__ULTIMO_PDF__ = {
         nombre: nombre, criterio: criterio, incluir: incluir,
-        tareas: seleccion.length, grupos: grupos.map(function (g) { return (g.seccion ? g.seccion + ' › ' : '') + g.titulo + ' (' + g.items.length + ')'; }),
+        tareas: seleccion.length, subtareas: numSubPdf, grupos: grupos.map(function (g) { return (g.seccion ? g.seccion + ' › ' : '') + g.titulo + ' (' + g.items.length + ')'; }),
         responsables: nombresMarcados || 'todos', hojaPorResponsable: porHojas,
         columnas: cols.map(function (c) { return c.header; }), paginas: totalPag, bytes: blob.size
       };
@@ -2251,7 +2465,7 @@
   });
   // Cerrar o recargar la página: aviso propio del navegador
   window.addEventListener('beforeunload', function (e) {
-    if (!haySinGuardar()) return;
+    if (!haySinGuardar() && !S.marcando) return;
     guardarBorrador(); e.preventDefault(); e.returnValue = '';
   });
   // Borrador en el móvil mientras se escribe y al pasar a otra app
